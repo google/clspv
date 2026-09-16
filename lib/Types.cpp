@@ -185,10 +185,6 @@ Type *InferUserType(User *user, bool &isPointerTy, unsigned operand,
       }
       break;
     }
-    case clspv::Builtins::kCoopMatLength: {
-      // coop_mat_length(matrix) -> uint32_t
-      return call->getType();
-    }
     case clspv::Builtins::kBuiltinNone:
       if (!call->getCalledFunction()->isDeclaration()) {
         // See if the type can be inferred from the use in the called
@@ -937,9 +933,9 @@ bool clspv::IsCooperativeMatrixType(llvm::Type *type) {
 
 llvm::Type *clspv::GetCoopMatrixElementType(llvm::Type *type) {
   // Return the first type parameter (element type) of a cooperative matrix.
-  if (auto *targetExtTy = llvm::dyn_cast<llvm::TargetExtType>(type)) {
-    if (targetExtTy->getName() == "spirv.CooperativeMatrixKHR" &&
-        targetExtTy->getNumTypeParameters() > 0) {
+  if (IsCooperativeMatrixType(type)) {
+    auto *targetExtTy = llvm::cast<llvm::TargetExtType>(type);
+    if (targetExtTy->getNumTypeParameters() > 0) {
       return targetExtTy->getTypeParameter(0);
     }
   }

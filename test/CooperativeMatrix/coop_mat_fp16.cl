@@ -14,7 +14,7 @@
 // CHECK-DAG: [[mat_a:%[^ ]+]] = OpTypeCooperativeMatrixKHR [[half]] [[subgroup]] [[dim]] [[dim]] {{%[^ ]+}}
 // CHECK-DAG: [[mat_c:%[^ ]+]] = OpTypeCooperativeMatrixKHR [[float]] [[subgroup]] [[dim]] [[dim]] {{%[^ ]+}}
 // CHECK: OpCooperativeMatrixLoadKHR [[mat_a]]
-// CHECK: OpCooperativeMatrixMulAddKHR [[mat_c]] {{%[^ ]+}} {{%[^ ]+}} {{%[^ ]+}}{{$|.*}} 
+// CHECK: OpCooperativeMatrixMulAddKHR [[mat_c]] {{%[^ ]+}} {{%[^ ]+}} {{%[^ ]+}}{{$|.*}}
 // CHECK: OpCooperativeMatrixStoreKHR
 
 #define TILE_M 16

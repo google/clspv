@@ -1125,19 +1125,16 @@ static std::unordered_map<const char *, Builtins::BuiltinType, cstr_hash,
         {"sub_group_ballot", Builtins::kSubGroupBallot},
         {"sub_group_ballot_bit_count", Builtins::kSubGroupBallotBitCount},
         {"sub_group_ballot_bit_extract", Builtins::kSubGroupBallotBitExtract},
-        {"sub_group_ballot_exclusive_scan",
-         Builtins::kSubGroupBallotExclusiveScan},
+{"sub_group_ballot_exclusive_scan", Builtins::kSubGroupBallotExclusiveScan},
         {"sub_group_ballot_find_lsb", Builtins::kSubGroupBallotFindLSB},
         {"sub_group_ballot_find_msb", Builtins::kSubGroupBallotFindMSB},
-        {"sub_group_ballot_inclusive_scan",
-         Builtins::kSubGroupBallotInclusiveScan},
+{"sub_group_ballot_inclusive_scan", Builtins::kSubGroupBallotInclusiveScan},
         {"sub_group_broadcast", Builtins::kSubGroupBroadcast},
         {"sub_group_broadcast_first", Builtins::kSubGroupBroadcastFirst},
         {"sub_group_non_uniform_all", Builtins::kSubGroupAll},
         {"sub_group_non_uniform_all_equal", Builtins::kSubGroupAllEqual},
         {"sub_group_non_uniform_any", Builtins::kSubGroupAny},
-        {"sub_group_non_uniform_broadcast",
-         Builtins::kSubGroupNonUniformBroadcast},
+{"sub_group_non_uniform_broadcast", Builtins::kSubGroupNonUniformBroadcast},
         {"sub_group_elect", Builtins::kSubGroupElect},
         {"sub_group_inverse_ballot", Builtins::kSubGroupInverseBallot},
         {"get_sub_group_eq_mask", Builtins::kGetSubGroupEqMask},
@@ -1175,11 +1172,16 @@ static std::unordered_map<const char *, Builtins::BuiltinType, cstr_hash,
         // cl_khr_cooperative_matrix: SPIR-V intrinsic names emitted by Clang.
         // When the frontend appends a typed suffix (e.g.
         // ..._global_f16_sc3_16x16_u0),
-        // LookupBuiltinType() in Builtins.cpp truncates recover the base name.
+        // LookupBuiltinType() in Builtins.cpp truncates to recover the base name.
         {"__spirv_CooperativeMatrixLoadKHR", Builtins::kCoopMatLoad},
         {"__spirv_CooperativeMatrixStoreKHR", Builtins::kCoopMatStore},
         {"__spirv_CooperativeMatrixMulAddKHR", Builtins::kCoopMatMulAdd},
         {"__spirv_CompositeConstruct", Builtins::kCoopMatInit},
+        // The Clang frontend emits these "F" prefixed names for both float
+        // and integer cooperative matrix element-wise ops.
+        // GenerateCoopMatBinaryOp selects the correct SPIR-V opcode
+        // (OpFAdd/OpIAdd, etc.) based on the matrix element type at IR
+        // lowering time.
         {"__spirv_CooperativeMatrixFAdd", Builtins::kCoopMatBinaryAdd},
         {"__spirv_CooperativeMatrixFSub", Builtins::kCoopMatBinarySub},
         {"__spirv_CooperativeMatrixFMul", Builtins::kCoopMatBinaryMul},
@@ -1203,8 +1205,7 @@ static std::unordered_map<const char *, Builtins::BuiltinType, cstr_hash,
         {"clspv.sampler_var_literal", Builtins::kClspvSamplerVarLiteral},
         {"clspv.composite_construct", Builtins::kClspvCompositeConstruct},
 
-        {"clspv.get_normalized_sampler_mask",
-         Builtins::kClspvGetNormalizedSamplerMask},
+        {"clspv.get_normalized_sampler_mask", Builtins::kClspvGetNormalizedSamplerMask},
 };
 
 #endif // CLSPV_LIB_BUILTINSMAP_INC_

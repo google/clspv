@@ -9,8 +9,7 @@
 // CHECK-DAG: [[i32:%[^ ]+]] = OpTypeInt 32 1
 // CHECK-DAG: OpTypeCooperativeMatrixKHR [[i8]]
 // CHECK-DAG: [[acc_ty:%[^ ]+]] = OpTypeCooperativeMatrixKHR [[i32]]
-// CHECK: OpCooperativeMatrixMulAddKHR [[acc_ty]] {{%[^ ]+}} {{%[^ ]+}} {{%[^ ]+}}
-// MatrixASignedComponentsKHR|MatrixBSignedComponentsKHR|MatrixCSignedComponentsKHR|MatrixResultSignedComponentsKHR
+// CHECK: OpCooperativeMatrixMulAddKHR [[acc_ty]] {{%[^ ]+}} {{%[^ ]+}} {{%[^ ]+}} {{.*}}MatrixASignedComponentsKHR{{.*}}MatrixBSignedComponentsKHR{{.*}}MatrixCSignedComponentsKHR{{.*}}MatrixResultSignedComponentsKHR{{.*}}
 
 #define TILE_M 16
 #define TILE_N 16

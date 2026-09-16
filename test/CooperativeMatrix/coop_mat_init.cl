@@ -1,0 +1,32 @@
+// RUN: clspv %target %s -o %t.spv --spv-version=1.6
+// RUN: spirv-dis -o %t2.spvasm %t.spv
+// RUN: spirv-val --target-env vulkan1.3 %t.spv
+// RUN: FileCheck %s < %t2.spvasm
+
+// CHECK-DAG: OpCapability CooperativeMatrixKHR{{$}}
+// CHECK-DAG: OpExtension "SPV_KHR_cooperative_matrix"
+
+// Type Definitions
+// CHECK-DAG: [[float:%[^ ]+]] = OpTypeFloat 32
+// CHECK-DAG: [[acc_ty:%[^ ]+]] = OpTypeCooperativeMatrixKHR [[float]] {{%[^ ]+}} {{%[^ ]+}} {{%[^ ]+}} {{%[^ ]+}}
+
+// Init Logic:
+// CHECK-DAG: OpCompositeConstruct [[acc_ty]]{{.*}}
+
+// CHECK: OpCooperativeMatrixStoreKHR
+// CHECK: OpCooperativeMatrixStoreKHR
+
+typedef float __attribute__((coop_mat(CLK_COOPERATIVE_MATRIX_SCOPE_SUBGROUP, 16, 16,
+                                      CLK_COOPERATIVE_MATRIX_ACCUMULATOR))) mat_acc_t;
+
+kernel void fill(global float *dst_buf, float seed_val) {
+  mat_acc_t constant_fill;
+  mat_acc_t dynamic_fill;
+
+  constant_fill = coop_mat_init(2.5f);
+  dynamic_fill = coop_mat_init(seed_val);
+
+  coop_mat_store(dst_buf, constant_fill, CLK_COOPERATIVE_MATRIX_LAYOUT_ROW_MAJOR, 16);
+  coop_mat_store(dst_buf + 256, dynamic_fill, CLK_COOPERATIVE_MATRIX_LAYOUT_ROW_MAJOR, 16);
+}
+
