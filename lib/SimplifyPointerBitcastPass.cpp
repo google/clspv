@@ -1328,8 +1328,8 @@ bool clspv::SimplifyPointerBitcastPass::runOnPHIFromGEP(Module &M) const {
         Type *source_ty = nullptr;
         Type *dest_ty = nullptr;
 
-        if (!IsImplicitCasts(M, type_cache, I, source, source_ty, dest_ty,
-                             true)) {
+        if (!IsImplicitCasts(M, type_cache, I, source, source_ty, dest_ty, true,
+                             false /* do not rework unsized types */)) {
           continue;
         }
 
@@ -1347,8 +1347,11 @@ bool clspv::SimplifyPointerBitcastPass::runOnPHIFromGEP(Module &M) const {
               GEPAliasingList.push_back({phi, Steps, gep});
             } else if (!FindAliasingContainedType(dest_ty, source_ty, Steps,
                                                   PerfectMatch, DL)) {
-
-              Worklist.emplace_back(std::make_pair(gep, dest_ty));
+              Type *reworked_src = reworkUnsizedType(DL, source_ty);
+              Type *reworked_dst = reworkUnsizedType(DL, dest_ty);
+              if (reworked_src != reworked_dst) {
+                Worklist.emplace_back(std::make_pair(gep, reworked_dst));
+              }
             }
             Seen.insert(gep);
           }
