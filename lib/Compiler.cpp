@@ -47,6 +47,7 @@
 #include "llvm/Transforms/InstCombine/InstCombine.h"
 #include "llvm/Transforms/Scalar/DCE.h"
 #include "llvm/Transforms/Scalar/InferAddressSpaces.h"
+#include "llvm/Transforms/Scalar/InstSimplifyPass.h"
 #include "llvm/Transforms/Scalar/SROA.h"
 #include "llvm/Transforms/Scalar/StructurizeCFG.h"
 #include "llvm/Transforms/Utils/LowerSwitch.h"
@@ -696,6 +697,15 @@ int RunPassPipeline(llvm::Module &M, llvm::raw_svector_ostream *binaryStream,
     // removing every addrspacecast. It only needs to run if generic addrspace
     // is used.
     if (clspv::Option::LanguageUsesGenericAddressSpace()) {
+      // Split aggregate allocas (e.g. structs containing generic pointers),
+      // fold resulting extractvalue/insertvalue pairs, and infer pointer
+      // address spaces before LowerAddrSpaceCastPass runs.
+      pm.addPass(llvm::createModuleToFunctionPassAdaptor(
+          llvm::SROAPass(llvm::SROAOptions::PreserveCFG)));
+      pm.addPass(
+          llvm::createModuleToFunctionPassAdaptor(llvm::InstSimplifyPass()));
+      pm.addPass(llvm::createModuleToFunctionPassAdaptor(
+          llvm::InferAddressSpacesPass(clspv::AddressSpace::Generic, false)));
       pm.addPass(clspv::ReplaceOpenCLBuiltinPass());
       pm.addPass(clspv::LowerAddrSpaceCastPass());
     }
