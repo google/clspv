@@ -14,14 +14,17 @@
 
 #include <vector>
 
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/Instructions.h"
-#include "llvm/IR/Operator.h"
 #include "llvm/IR/Module.h"
+#include "llvm/IR/Operator.h"
 #include "llvm/Support/raw_ostream.h"
 
-#include "clspv/AddressSpace.h"
 #include "Constants.h"
+#include "clspv/AddressSpace.h"
+#include "clspv/Option.h"
 
 #include "NormalizeGlobalVariable.h"
 
@@ -239,6 +242,50 @@ void NormalizeVariableUsers(GlobalVariable *GV) {
 } // namespace
 
 namespace clspv {
+
+bool IsRehomedPrivatePointer(const llvm::Value *Ptr) {
+  if (!Ptr->getType()->isPointerTy()) {
+    return false;
+  }
+  unsigned AS = Ptr->getType()->getPointerAddressSpace();
+  if (AS != AddressSpace::Global && AS != AddressSpace::Constant) {
+    return false;
+  }
+  SmallPtrSet<const Value *, 8> Visited;
+  SmallVector<const Value *, 4> Worklist;
+  Worklist.push_back(Ptr);
+  while (!Worklist.empty()) {
+    const Value *Cur = Worklist.pop_back_val();
+    SmallVector<const Value *, 4> Objects;
+    getUnderlyingObjects(Cur, Objects, /*LI=*/nullptr, /*MaxLookup=*/0);
+    for (const Value *Obj : Objects) {
+      if (!Visited.insert(Obj).second) {
+        continue;
+      }
+      if (const auto *GV = dyn_cast<GlobalVariable>(Obj)) {
+        if (GV->getType()->getAddressSpace() == AddressSpace::Constant &&
+            !Option::ModuleConstantsInStorageBuffer()) {
+          return true;
+        }
+        if (IsCompilerGeneratedConstVar(*GV)) {
+          return true;
+        }
+      } else if (const auto *Arg = dyn_cast<Argument>(Obj)) {
+        const Function *F = Arg->getParent();
+        if (F->getCallingConv() != CallingConv::SPIR_KERNEL) {
+          for (const User *U : F->users()) {
+            if (const auto *Call = dyn_cast<CallInst>(U)) {
+              if (Call->getCalledFunction() == F) {
+                Worklist.push_back(Call->getArgOperand(Arg->getArgNo()));
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
 
 void NormalizeGlobalVariables(Module &M) {
   SmallVector<GlobalVariable *, 8> globals;

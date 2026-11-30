@@ -26,6 +26,7 @@
 #include <tuple>
 
 #include "BitcastUtils.h"
+#include "NormalizeGlobalVariable.h"
 #include "SimplifyPointerBitcastPass.h"
 #include "Types.h"
 
@@ -310,7 +311,8 @@ bool clspv::SimplifyPointerBitcastPass::runOnGEPFromGEP(Module &M) const {
         // If we have a GEP instruction...
         if (auto GEP = dyn_cast<GetElementPtrInst>(&I)) {
           if (Option::UntypedPointerAddressSpace(
-                  GEP->getType()->getPointerAddressSpace())) {
+                  GEP->getType()->getPointerAddressSpace()) &&
+              !clspv::IsRehomedPrivatePointer(GEP)) {
             continue;
           }
 
