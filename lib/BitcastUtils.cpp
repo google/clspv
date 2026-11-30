@@ -14,6 +14,7 @@
 
 #include "BitcastUtils.h"
 #include "Builtins.h"
+#include "NormalizeGlobalVariable.h"
 #include "Types.h"
 #include "clspv/AddressSpace.h"
 #include "clspv/Option.h"
@@ -1014,38 +1015,38 @@ bool IsImplicitCasts(Module &M, DenseMap<Value *, Type *> &type_cache,
                      Instruction &I, Value *&source, Type *&source_ty,
                      Type *&dest_ty, bool ReplacePhysicalPointerBitcasts,
                      bool reworkUnsizedTy) {
+  auto isUntypedPointer = [](const Value *V) {
+    return clspv::Option::UntypedPointerAddressSpace(
+               V->getType()->getPointerAddressSpace()) &&
+           !clspv::IsRehomedPrivatePointer(V);
+  };
   // The following checks use InferType to distinguish when a pointer's
   // interpretation changes between instructions. This requires the input
   // to be an instruction whose result provides a clear type for a
   // pointer (e.g. gep, alloca, or global variable).
   if (auto *gep = dyn_cast<GetElementPtrInst>(&I)) {
     source = gep->getPointerOperand();
-    if (clspv::Option::UntypedPointerAddressSpace(
-            source->getType()->getPointerAddressSpace())) {
+    if (isUntypedPointer(source)) {
       return false;
     }
     source_ty = clspv::InferType(source, M.getContext(), &type_cache);
     dest_ty = gep->getSourceElementType();
   } else if (auto *ld = dyn_cast<LoadInst>(&I)) {
     source = ld->getPointerOperand();
-    if (clspv::Option::UntypedPointerAddressSpace(
-            source->getType()->getPointerAddressSpace())) {
+    if (isUntypedPointer(source)) {
       return false;
     }
     source_ty = clspv::InferType(source, M.getContext(), &type_cache);
     dest_ty = ld->getType();
   } else if (auto *st = dyn_cast<StoreInst>(&I)) {
     source = st->getPointerOperand();
-    if (clspv::Option::UntypedPointerAddressSpace(
-            source->getType()->getPointerAddressSpace())) {
+    if (isUntypedPointer(source)) {
       return false;
     }
     source_ty = clspv::InferType(source, M.getContext(), &type_cache);
     dest_ty = st->getValueOperand()->getType();
   } else if (auto *phi = dyn_cast<PHINode>(&I)) {
-    if (phi->getType()->isPointerTy() &&
-        clspv::Option::UntypedPointerAddressSpace(
-            phi->getType()->getPointerAddressSpace())) {
+    if (phi->getType()->isPointerTy() && isUntypedPointer(phi)) {
       return false;
     }
     auto RefTy = clspv::InferType(phi, M.getContext(), &type_cache);
@@ -1062,9 +1063,7 @@ bool IsImplicitCasts(Module &M, DenseMap<Value *, Type *> &type_cache,
       }
     }
   } else if (auto *sel = dyn_cast<SelectInst>(&I)) {
-    if (!sel->getType()->isPointerTy() ||
-        clspv::Option::UntypedPointerAddressSpace(
-            sel->getType()->getPointerAddressSpace())) {
+    if (!sel->getType()->isPointerTy() || isUntypedPointer(sel)) {
       return false;
     }
     auto RefTy = clspv::InferType(sel, M.getContext(), &type_cache);
@@ -1082,8 +1081,7 @@ bool IsImplicitCasts(Module &M, DenseMap<Value *, Type *> &type_cache,
     }
   } else if (auto *atomic = dyn_cast<AtomicRMWInst>(&I)) {
     source = atomic->getPointerOperand();
-    if (clspv::Option::UntypedPointerAddressSpace(
-            source->getType()->getPointerAddressSpace())) {
+    if (isUntypedPointer(source)) {
       return false;
     }
     source_ty = clspv::InferType(source, M.getContext(), &type_cache);
@@ -1091,9 +1089,7 @@ bool IsImplicitCasts(Module &M, DenseMap<Value *, Type *> &type_cache,
   } else if (auto *call = dyn_cast<CallInst>(&I)) {
     if (auto *atomic_ty = GetAtomicCallDataTy(call)) {
       source = call->getArgOperand(PointerOperandNum(call));
-      if (source->getType()->isPointerTy() &&
-          clspv::Option::UntypedPointerAddressSpace(
-              source->getType()->getPointerAddressSpace())) {
+      if (source->getType()->isPointerTy() && isUntypedPointer(source)) {
         return false;
       }
       source_ty = clspv::InferType(source, M.getContext(), &type_cache);
