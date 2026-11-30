@@ -30,6 +30,7 @@
 
 #include "Builtins.h"
 #include "Constants.h"
+#include "NormalizeGlobalVariable.h"
 #include "ReplaceLLVMIntrinsicsPass.h"
 #include "SPIRVOp.h"
 #include "Types.h"
@@ -50,6 +51,21 @@ Type *UpdateTy(LLVMContext &Ctx, uint64_t Size) {
     return Type::getInt16Ty(Ctx);
   } else {
     return Type::getInt8Ty(Ctx);
+  }
+}
+
+bool IsNonPrivatePointer(const Value *Ptr) {
+  unsigned AS = Ptr->getType()->getPointerAddressSpace();
+  switch (AS) {
+  case clspv::AddressSpace::StorageBuffer:
+  case clspv::AddressSpace::Uniform:
+  case clspv::AddressSpace::Local:
+    return true;
+  case clspv::AddressSpace::Global:
+  case clspv::AddressSpace::Constant:
+    return !clspv::IsRehomedPrivatePointer(Ptr);
+  default:
+    return false;
   }
 }
 } // namespace
@@ -831,7 +847,9 @@ bool clspv::ReplaceLLVMIntrinsicsPass::replaceMemcpy(Module &M) {
         if (!Option::UntypedPointerAddressSpace(
                 Dst->getType()->getPointerAddressSpace()) ||
             !Option::UntypedPointerAddressSpace(
-                Src->getType()->getPointerAddressSpace())) {
+                Src->getType()->getPointerAddressSpace()) ||
+            (Option::VulkanMemoryModel() &&
+             IsNonPrivatePointer(Dst) != IsNonPrivatePointer(Src))) {
           auto DstTy = clspv::InferType(Dst, M.getContext(), &type_cache);
           auto SrcTy = clspv::InferType(Src, M.getContext(), &type_cache);
 
