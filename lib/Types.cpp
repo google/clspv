@@ -493,15 +493,35 @@ Type *InferNonNullType(Value *v, LLVMContext &context,
   return IsNullOrUndef(v) ? nullptr : InferType(v, context, cache);
 }
 
-bool ShouldPreferIncomingPhiType(const DataLayout &DL, Type *phi_ty,
-                                 Type *inc_ty, Type *users_ty) {
+bool ShouldPreferIncomingType(const DataLayout &DL, Type *cur_ty, Type *inc_ty,
+                              Type *users_ty) {
   if (!inc_ty)
     return false;
-  if (!phi_ty)
+  if (!cur_ty)
     return true;
-  auto phi_bits = BitcastUtils::SizeInBits(DL, phi_ty);
-  auto inc_bits = BitcastUtils::SizeInBits(DL, inc_ty);
-  return phi_bits > inc_bits || (phi_bits == inc_bits && inc_ty != users_ty);
+  auto cur_bits =
+      BitcastUtils::SizeInBits(DL, BitcastUtils::reworkUnsizedType(DL, cur_ty));
+  auto inc_bits =
+      BitcastUtils::SizeInBits(DL, BitcastUtils::reworkUnsizedType(DL, inc_ty));
+  if (cur_bits > 0 && inc_bits == 0)
+    return false;
+  if (cur_bits == 0 && inc_bits > 0)
+    return true;
+  if (cur_bits != inc_bits)
+    return cur_bits > inc_bits;
+  if (cur_ty != inc_ty) {
+    int Steps = 0;
+    bool PerfectMatch = false;
+    if (BitcastUtils::FindAliasingContainedType(inc_ty, cur_ty, Steps,
+                                                PerfectMatch, DL) &&
+        PerfectMatch)
+      return false;
+    if (BitcastUtils::FindAliasingContainedType(cur_ty, inc_ty, Steps,
+                                                PerfectMatch, DL) &&
+        PerfectMatch)
+      return true;
+  }
+  return cur_ty == users_ty && inc_ty != users_ty;
 }
 
 } // namespace
@@ -538,13 +558,6 @@ Type *clspv::InferType(Value *v, LLVMContext &context,
     return CacheType(gv->getValueType());
   } else if (auto *func = dyn_cast<Function>(v)) {
     return CacheType(func->getFunctionType());
-  } else if (auto *select = dyn_cast<SelectInst>(v)) {
-    const DataLayout &DL = select->getModule()->getDataLayout();
-    auto *false_ty = InferNonNullType(select->getFalseValue(), context, cache);
-    auto *true_ty = InferNonNullType(select->getTrueValue(), context, cache);
-    if (auto *sel_ty = SmallerTypeNotAliasing(DL, false_ty, true_ty)) {
-      return CacheType(sel_ty);
-    }
   } else if (auto *asc = dyn_cast<AddrSpaceCastOperator>(v)) {
     CacheType(nullptr);
     return CacheType(InferType(asc->getPointerOperand(), context, cache));
@@ -586,7 +599,7 @@ Type *clspv::InferType(Value *v, LLVMContext &context,
           continue;
         (*cache)[phi] = phi_ty;
         auto *IncValTy = InferType(inc_val, context, cache);
-        if (ShouldPreferIncomingPhiType(DL, phi_ty, IncValTy, users_ty)) {
+        if (ShouldPreferIncomingType(DL, phi_ty, IncValTy, users_ty)) {
           phi_ty = IncValTy;
         }
       }
@@ -594,6 +607,41 @@ Type *clspv::InferType(Value *v, LLVMContext &context,
     cache->erase(phi);
     if (phi_ty != nullptr) {
       return CacheType(phi_ty);
+    }
+  } else if (auto *select = dyn_cast<SelectInst>(v)) {
+    const DataLayout &DL = select->getModule()->getDataLayout();
+    (*cache)[select] = nullptr;
+    auto *false_ty = InferNonNullType(select->getFalseValue(), context, cache);
+    auto *true_ty = InferNonNullType(select->getTrueValue(), context, cache);
+    auto CanAliasUsersTy = [&](Type *inc_ty) {
+      if (!inc_ty)
+        return true;
+      int Steps = 0;
+      bool PerfectMatch = false;
+      return BitcastUtils::FindAliasingContainedType(inc_ty, users_ty, Steps,
+                                                     PerfectMatch, DL) &&
+             PerfectMatch;
+    };
+    bool use_users_ty =
+        users_ty && CanAliasUsersTy(false_ty) && CanAliasUsersTy(true_ty);
+    Type *sel_ty = use_users_ty ? users_ty : nullptr;
+    if (false_ty && false_ty == true_ty &&
+        (BitcastUtils::SizeInBits(DL, false_ty) > 0 || !use_users_ty)) {
+      sel_ty = false_ty;
+    } else {
+      auto *common_ty = (false_ty && true_ty)
+                            ? SmallerTypeNotAliasing(DL, false_ty, true_ty)
+                            : nullptr;
+      for (Type *inc_ty : {common_ty, false_ty, true_ty}) {
+        if (ShouldPreferIncomingType(DL, sel_ty, inc_ty,
+                                     use_users_ty ? users_ty : nullptr)) {
+          sel_ty = inc_ty;
+        }
+      }
+    }
+    cache->erase(select);
+    if (sel_ty != nullptr) {
+      return CacheType(sel_ty);
     }
   } else if (users_ty) {
     return CacheType(users_ty);

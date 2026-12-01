@@ -1043,17 +1043,27 @@ bool IsImplicitCasts(Module &M, DenseMap<Value *, Type *> &type_cache,
     source_ty = clspv::InferType(source, M.getContext(), &type_cache);
     dest_ty = st->getValueOperand()->getType();
   } else if (auto *phi = dyn_cast<PHINode>(&I)) {
-    if (phi->getType()->isPointerTy() &&
+    if (!phi->getType()->isPointerTy() ||
         clspv::Option::UntypedPointerAddressSpace(
             phi->getType()->getPointerAddressSpace())) {
       return false;
     }
     auto RefTy = clspv::InferType(phi, M.getContext(), &type_cache);
     if (RefTy) {
+      Type *CmpRefTy =
+          reworkUnsizedTy ? reworkUnsizedType(M.getDataLayout(), RefTy) : RefTy;
       for (unsigned i = 0; i < phi->getNumIncomingValues(); i++) {
         auto Op = phi->getIncomingValue(i);
+        if (isa<ConstantPointerNull>(Op) || isa<UndefValue>(Op)) {
+          continue;
+        }
         auto OpTy = clspv::InferType(Op, M.getContext(), &type_cache);
-        if (OpTy != RefTy) {
+        if (!OpTy) {
+          continue;
+        }
+        Type *CmpOpTy =
+            reworkUnsizedTy ? reworkUnsizedType(M.getDataLayout(), OpTy) : OpTy;
+        if (CmpOpTy != CmpRefTy) {
           source = Op;
           source_ty = OpTy;
           dest_ty = RefTy;
@@ -1069,10 +1079,20 @@ bool IsImplicitCasts(Module &M, DenseMap<Value *, Type *> &type_cache,
     }
     auto RefTy = clspv::InferType(sel, M.getContext(), &type_cache);
     if (RefTy) {
+      Type *CmpRefTy =
+          reworkUnsizedTy ? reworkUnsizedType(M.getDataLayout(), RefTy) : RefTy;
       for (unsigned i = 1; i <= 2; i++) {
         auto Op = sel->getOperand(i);
+        if (isa<ConstantPointerNull>(Op) || isa<UndefValue>(Op)) {
+          continue;
+        }
         auto OpTy = clspv::InferType(Op, M.getContext(), &type_cache);
-        if (OpTy != RefTy) {
+        if (!OpTy) {
+          continue;
+        }
+        Type *CmpOpTy =
+            reworkUnsizedTy ? reworkUnsizedType(M.getDataLayout(), OpTy) : OpTy;
+        if (CmpOpTy != CmpRefTy) {
           source = Op;
           source_ty = OpTy;
           dest_ty = RefTy;
