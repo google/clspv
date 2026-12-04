@@ -20,6 +20,9 @@
 #include "clang/Lex/PreprocessorOptions.h"
 #include "llvm/ADT/FloatingPointMode.h"
 #include "llvm/Bitcode/BitcodeWriter.h"
+#include "llvm/IR/DiagnosticHandler.h"
+#include "llvm/IR/DiagnosticInfo.h"
+#include "llvm/IR/DiagnosticPrinter.h"
 #include "llvm/IR/GlobalValue.h"
 #include "llvm/IR/GlobalVariable.h"
 #include "llvm/IR/LLVMContext.h"
@@ -210,6 +213,32 @@ struct OpenCLBuiltinMemoryBuffer final : public llvm::MemoryBuffer {
 
   virtual ~OpenCLBuiltinMemoryBuffer() override {}
 };
+
+class OutputLogDiagnosticHandler final : public llvm::DiagnosticHandler {
+public:
+  explicit OutputLogDiagnosticHandler(std::string &log) : output_log(log) {}
+
+  bool handleDiagnostics(const llvm::DiagnosticInfo &DI) override {
+    llvm::raw_string_ostream os(output_log);
+    llvm::DiagnosticPrinterRawOStream dp(os);
+    os << llvm::LLVMContext::getDiagnosticMessagePrefix(DI.getSeverity())
+       << ": ";
+    DI.print(dp);
+    os << "\n";
+    return true;
+  }
+
+private:
+  std::string &output_log;
+};
+
+void SetDiagnosticHandler(llvm::LLVMContext &context, std::string *output_log) {
+  if (output_log != nullptr) {
+    context.setDiagnosticHandler(
+        std::make_unique<OutputLogDiagnosticHandler>(*output_log),
+        /*RespectFilters=*/true);
+  }
+}
 } // namespace
 
 clang::TargetInfo *PrepareTargetInfo(CompilerInstance &instance) {
@@ -1275,10 +1304,14 @@ bool LinkBuiltinLibrary(llvm::Module *module) {
       Err.print("internal_additional_library:", llvm::errs());
       return false;
     }
-    L.linkInModule(std::move(add_library), 0);
+    if (L.linkInModule(std::move(add_library), 0)) {
+      return false;
+    }
   }
 
-  L.linkInModule(std::move(library), Linker::LinkOnlyNeeded);
+  if (L.linkInModule(std::move(library), Linker::LinkOnlyNeeded)) {
+    return false;
+  }
 
   return true;
 }
@@ -1388,11 +1421,15 @@ int CompilePrograms(
   }
   assert(modules.size() > 0 && modules.back() != nullptr);
 
+  SetDiagnosticHandler(context, output_log);
+
   std::unique_ptr<llvm::Module> module(modules.back().release());
   modules.pop_back();
   llvm::Linker L(*module);
   for (auto &mod : modules) {
-    L.linkInModule(std::move(mod), 0);
+    if (L.linkInModule(std::move(mod), 0)) {
+      return -1;
+    }
   }
 
   return CompileModule("source", module, output_buffer, output_log);
@@ -1410,6 +1447,8 @@ int CompileProgram(const llvm::StringRef &input_filename,
   if (module == nullptr) {
     return error;
   }
+
+  SetDiagnosticHandler(context, output_log);
 
   return CompileModule(input_filename, module, output_buffer, output_log);
 }
