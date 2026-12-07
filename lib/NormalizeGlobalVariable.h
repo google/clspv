@@ -16,10 +16,24 @@
 #include "llvm/IR/Module.h"
 #include "llvm/IR/PassManager.h"
 
+#include "clspv/AddressSpace.h"
+
 #ifndef _CLSPV_LIB_NORMALIZE_GLOBAL_VARIABLE_H
 #define _CLSPV_LIB_NORMALIZE_GLOBAL_VARIABLE_H
 
 namespace clspv {
+
+// Optimizer-created lookup tables (e.g. from switch-to-lookup-table) are
+// private-linkage constants; user program-scope variables never are.
+inline bool IsCompilerGeneratedConstVar(const llvm::GlobalVariable &GV) {
+  return GV.getType()->getAddressSpace() == AddressSpace::Global &&
+         GV.hasPrivateLinkage() && GV.isConstant() && GV.hasInitializer();
+}
+
+// Returns true if |Ptr| may point to a global variable that SPIRVProducerPass
+// will rehome to AddressSpace::ModuleScopePrivate (StorageClassPrivate),
+// tracing through non-kernel function arguments to their call sites.
+bool IsRehomedPrivatePointer(const llvm::Value *Ptr);
 
 // Normalize global variables to remove constant expression bitcasts of the
 // entire variable. Only considers constant address space variables. Introduces
