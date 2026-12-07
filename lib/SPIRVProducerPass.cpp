@@ -38,7 +38,6 @@
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/Metadata.h"
 #include "llvm/IR/Module.h"
-#include "llvm/IR/Operator.h"
 #include "llvm/IR/ValueSymbolTable.h"
 #include "llvm/Pass.h"
 #include "llvm/Passes/PassBuilder.h"
@@ -610,17 +609,14 @@ struct SPIRVProducerPassImpl {
     return V;
   }
 
-  bool NeedDecorationNoContraction(spv::Op op,
-                                   const Instruction *Source = nullptr) {
-    // Ops that never get to contract with a neighbouring op, regardless of
-    // -cl-mad-enable or any per-instruction hint: the "mad" fusion clspv
-    // supports is multiply-add only.
-    static const SmallVector<spv::Op> list_always = {
+  bool NeedDecorationNoContraction(spv::Op op) {
+    static const SmallVector<spv::Op> list_full = {
+        spv::OpFMul,     spv::OpFDiv,        spv::OpFNegate,
+        spv::OpFAdd,     spv::OpFSub,        spv::OpFRem,
+        spv::OpFConvert, spv::OpConvertUToF, spv::OpConvertSToF};
+    static const SmallVector<spv::Op> list_mad_enable = {
         spv::OpFDiv,     spv::OpFNegate,     spv::OpFSub,       spv::OpFRem,
         spv::OpFConvert, spv::OpConvertUToF, spv::OpConvertSToF};
-    // Ops a multiply-add fusion actually needs.
-    static const SmallVector<spv::Op> list_contractable = {spv::OpFMul,
-                                                           spv::OpFAdd};
     auto check_list = [&op](const SmallVector<spv::Op> &list) {
       for (auto opf : list) {
         if (op == opf)
@@ -628,21 +624,11 @@ struct SPIRVProducerPassImpl {
       }
       return false;
     };
-
-    if (check_list(list_contractable)) {
-      // Contraction of this particular multiply/add is allowed either
-      // module-wide (-cl-mad-enable), or for this one instruction if the
-      // frontend already marked it as contractable (LLVM's `contract`
-      // fast-math flag, e.g. from an expression written as a single
-      // `a * b + c`).
-      bool allow_contract = clspv::Option::ClMadEnable();
-      if (!allow_contract && Source) {
-        if (auto *FPOp = dyn_cast<FPMathOperator>(Source))
-          allow_contract = FPOp->getFastMathFlags().allowContract();
-      }
-      return !allow_contract;
+    if (clspv::Option::ClMadEnable()) {
+      return check_list(list_mad_enable);
+    } else {
+      return check_list(list_full);
     }
-    return check_list(list_always);
   }
 
   uint32_t getCorrectedStride(uint32_t CurrStride) {
@@ -655,8 +641,7 @@ struct SPIRVProducerPassImpl {
   //
   // Primary interface for adding SPIRVInstructions to a SPIRVSection.
   template <enum SPIRVSection TSection = kFunctions>
-  SPIRVID addSPIRVInst(spv::Op Opcode, SPIRVOperandVec &Operands,
-                       const Instruction *Source = nullptr) {
+  SPIRVID addSPIRVInst(spv::Op Opcode, SPIRVOperandVec &Operands) {
     bool has_result, has_result_type;
     spv::HasResultAndType(Opcode, &has_result, &has_result_type);
     SPIRVID RID = has_result ? incrNextID() : 0;
@@ -666,7 +651,7 @@ struct SPIRVProducerPassImpl {
     }
     SPIRVSections[TSection].emplace_back(Opcode, RID, Operands);
 
-    if (NeedDecorationNoContraction(Opcode, Source) && !Option::UnsafeMath()) {
+    if (NeedDecorationNoContraction(Opcode) && !Option::UnsafeMath()) {
       SPIRVOperandVec Ops;
       Ops << RID << spv::DecorationNoContraction;
       addSPIRVInst<kAnnotations>(spv::OpDecorate, Ops);
@@ -6455,7 +6440,7 @@ void SPIRVProducerPassImpl::GenerateInstruction(Instruction &I) {
         }
 
         Ops << I.getType() << a << b;
-        RID = addSPIRVInst(opcode, Ops, &I);
+        RID = addSPIRVInst(opcode, Ops);
         if (shouldCanonicalize) {
           RID = GenerateCanonicalize(RID, I.getType());
         }
