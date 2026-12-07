@@ -638,8 +638,13 @@ struct SPIRVProducerPassImpl {
   }
 
   // Decorates |id| with FPFastMathMode AllowContract. Only valid with
-  // SPV_KHR_float_controls2.
+  // SPV_KHR_float_controls2. An instruction level FPFastMathMode overrides
+  // FPFastMathDefault instead of being combined with it, so this is skipped
+  // under UnsafeMath() to keep the Allow* flags set by the default.
   void addAllowContractDecoration(SPIRVID id) {
+    if (clspv::Option::UnsafeMath()) {
+      return;
+    }
     SPIRVOperandVec Ops;
     Ops << id << spv::DecorationFPFastMathMode
         << static_cast<uint32_t>(spv::FPFastMathModeAllowContractMask);

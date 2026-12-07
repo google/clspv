@@ -8,10 +8,8 @@
 ; CHECK-DAG: OpExecutionModeId {{.*}} FPFastMathDefault %half %uint_0
 ; CHECK-DAG: OpExecutionModeId {{.*}} FPFastMathDefault %float %uint_0
 ; CHECK-DAG: OpExecutionModeId {{.*}} FPFastMathDefault %double %uint_0
-; CHECK-DAG: OpDecorate %{{.*}} FPFastMathMode AllowContract
-; CHECK-DAG: OpDecorate %{{.*}} FPFastMathMode AllowContract
-; CHECK-DAG: OpDecorate %{{.*}} FPFastMathMode AllowContract
-; CHECK-DAG: OpDecorate %{{.*}} FPFastMathMode AllowContract
+; CHECK-COUNT-6: OpDecorate %{{.*}} FPFastMathMode AllowContract
+; CHECK-NOT: FPFastMathMode
 ; CHECK-NOT: NoContraction
 
 target datalayout = "e-p:32:32-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024"
