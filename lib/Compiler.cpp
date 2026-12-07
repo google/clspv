@@ -1415,10 +1415,10 @@ int CompilePrograms(
     const std::vector<std::string> &programs,
     const std::vector<std::pair<std::string, std::string>> &headers,
     std::vector<uint32_t> *output_buffer, std::string *output_log) {
+  llvm::LLVMContext context;
   std::vector<std::unique_ptr<llvm::Module>> modules;
   modules.reserve(programs.size());
 
-  llvm::LLVMContext context;
   for (auto program : programs) {
     int error;
     modules.push_back(ProgramToModule(context, "source", program, headers,
