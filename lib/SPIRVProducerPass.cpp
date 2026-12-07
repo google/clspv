@@ -624,11 +624,26 @@ struct SPIRVProducerPassImpl {
       }
       return false;
     };
+    // SPV_KHR_float_controls2 deprecates NoContraction, and forbids it in
+    // entry points using FPFastMathDefault. Contraction is controlled by
+    // FPFastMathMode instead.
+    if (clspv::Option::SpvKhrFloatControls2()) {
+      return false;
+    }
     if (clspv::Option::ClMadEnable()) {
       return check_list(list_mad_enable);
     } else {
       return check_list(list_full);
     }
+  }
+
+  // Decorates |id| with FPFastMathMode AllowContract. Only valid with
+  // SPV_KHR_float_controls2.
+  void addAllowContractDecoration(SPIRVID id) {
+    SPIRVOperandVec Ops;
+    Ops << id << spv::DecorationFPFastMathMode
+        << static_cast<uint32_t>(spv::FPFastMathModeAllowContractMask);
+    addSPIRVInst<kAnnotations>(spv::OpDecorate, Ops);
   }
 
   uint32_t getCorrectedStride(uint32_t CurrStride) {
@@ -655,6 +670,10 @@ struct SPIRVProducerPassImpl {
       SPIRVOperandVec Ops;
       Ops << RID << spv::DecorationNoContraction;
       addSPIRVInst<kAnnotations>(spv::OpDecorate, Ops);
+    }
+    if (clspv::Option::SpvKhrFloatControls2() && clspv::Option::ClMadEnable() &&
+        (Opcode == spv::OpFMul || Opcode == spv::OpFAdd)) {
+      addAllowContractDecoration(RID);
     }
     return RID;
   }
@@ -3644,6 +3663,10 @@ void SPIRVProducerPassImpl::GenerateModuleInfo() {
     addCapability(spv::CapabilityVulkanMemoryModel);
   }
 
+  if (clspv::Option::SpvKhrFloatControls2()) {
+    addCapability(spv::CapabilityFloatControls2);
+  }
+
   SPIRVOperandVec Ops;
 
   for (auto Capability : CapabilitySet) {
@@ -3720,6 +3743,10 @@ void SPIRVProducerPassImpl::GenerateModuleInfo() {
 
   if (CapabilitySet.count(spv::CapabilityFMAKHR)) {
     addSPIRVInst<kExtensions>(spv::OpExtension, "SPV_KHR_fma");
+  }
+
+  if (CapabilitySet.count(spv::CapabilityFloatControls2)) {
+    addSPIRVInst<kExtensions>(spv::OpExtension, "SPV_KHR_float_controls2");
   }
 
   if (CapabilitySet.count(spv::CapabilityAtomicFloat32AddEXT) ||
@@ -3871,6 +3898,34 @@ void SPIRVProducerPassImpl::GenerateModuleInfo() {
       Ops << EntryPoint.second
           << spv::ExecutionModeSubgroupUniformControlFlowKHR;
       addSPIRVInst<kExecutionModes>(spv::OpExecutionMode, Ops);
+    }
+  }
+
+  // Set the default fast math flags of every float type used by the module.
+  // Instructions are then only allowed the transformations they are explicitly
+  // decorated with.
+  if (clspv::Option::SpvKhrFloatControls2()) {
+    uint32_t default_mode = spv::FPFastMathModeMaskNone;
+    if (clspv::Option::UnsafeMath()) {
+      default_mode = spv::FPFastMathModeAllowContractMask |
+                     spv::FPFastMathModeAllowReassocMask |
+                     spv::FPFastMathModeAllowTransformMask |
+                     spv::FPFastMathModeAllowRecipMask;
+    }
+    for (auto *FPTy : {Type::getHalfTy(module->getContext()),
+                       Type::getFloatTy(module->getContext()),
+                       Type::getDoubleTy(module->getContext())}) {
+      if (!TypeMap.count(FPTy)) {
+        continue;
+      }
+      auto mode_id = getSPIRVInt32Constant(default_mode);
+      auto type_id = getSPIRVType(FPTy);
+      for (auto EntryPoint : EntryPoints) {
+        Ops.clear();
+        Ops << EntryPoint.second << spv::ExecutionModeFPFastMathDefault
+            << type_id << mode_id;
+        addSPIRVInst<kExecutionModes>(spv::OpExecutionModeId, Ops);
+      }
     }
   }
 
@@ -6441,6 +6496,14 @@ void SPIRVProducerPassImpl::GenerateInstruction(Instruction &I) {
 
         Ops << I.getType() << a << b;
         RID = addSPIRVInst(opcode, Ops);
+        // With -cl-mad-enable the decoration was already added by
+        // addSPIRVInst.
+        if (clspv::Option::SpvKhrFloatControls2() &&
+            !clspv::Option::ClMadEnable() &&
+            (opcode == spv::OpFMul || opcode == spv::OpFAdd) &&
+            I.getFastMathFlags().allowContract()) {
+          addAllowContractDecoration(RID);
+        }
         if (shouldCanonicalize) {
           RID = GenerateCanonicalize(RID, I.getType());
         }
@@ -7676,6 +7739,7 @@ void SPIRVProducerPassImpl::WriteSPIRVBinary(
     case spv::OpMemoryModel:
     case spv::OpEntryPoint:
     case spv::OpExecutionMode:
+    case spv::OpExecutionModeId:
     case spv::OpSource:
     case spv::OpDecorate:
     case spv::OpMemberDecorate:
