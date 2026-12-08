@@ -4042,8 +4042,7 @@ void SPIRVProducerPassImpl::GenerateModuleInfo() {
     }
 
     // Emit SignedZeroInfNanPreserve execution modes
-    if (FP16() &&
-        LegacySignedZeroInfNanPreserve(FloatingPointType::fp16)) {
+    if (FP16() && LegacySignedZeroInfNanPreserve(FloatingPointType::fp16)) {
       Ops.clear();
       Ops << EntryPoint.second << spv::ExecutionModeSignedZeroInfNanPreserve
           << 16;
@@ -4055,8 +4054,7 @@ void SPIRVProducerPassImpl::GenerateModuleInfo() {
           << 32;
       addSPIRVInst<kExecutionModes>(spv::OpExecutionMode, Ops);
     }
-    if (FP64() &&
-        LegacySignedZeroInfNanPreserve(FloatingPointType::fp64)) {
+    if (FP64() && LegacySignedZeroInfNanPreserve(FloatingPointType::fp64)) {
       Ops.clear();
       Ops << EntryPoint.second << spv::ExecutionModeSignedZeroInfNanPreserve
           << 64;
