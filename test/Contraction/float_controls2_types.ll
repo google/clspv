@@ -1,4 +1,4 @@
-; RUN: clspv -x ir %s -o %t.spv --spv-khr-float-controls2 --spv-version=1.3 --fp16 --fp64
+; RUN: clspv -x ir %s -o %t.spv --spv-khr-float-controls2 --spv-version=1.3 --fp16 --fp64 --signed-zero-inf-nan-preserve=16,32,64
 ; RUN: spirv-dis %t.spv -o %t.spvasm
 ; RUN: FileCheck %s < %t.spvasm
 ; RUN: spirv-val --target-env vulkan1.1spv1.3 %t.spv

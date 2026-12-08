@@ -1128,15 +1128,6 @@ int ParseOptions(const int argc, const char *const argv[]) {
                       "1.3 or later\n";
       return -1;
     }
-    for (auto fp : {clspv::Option::FloatingPointType::fp16,
-                    clspv::Option::FloatingPointType::fp32,
-                    clspv::Option::FloatingPointType::fp64}) {
-      if (ExecutionModeSignedZeroInfNanPreserve(fp)) {
-        llvm::errs() << "error: -spv-khr-float-controls2 is incompatible with "
-                        "the SignedZeroInfNanPreserve execution mode\n";
-        return -1;
-      }
-    }
   }
 
   if (clspv::Option::SupportsFmaKHR(16) && !clspv::Option::FP16()) {

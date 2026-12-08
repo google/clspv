@@ -637,17 +637,78 @@ struct SPIRVProducerPassImpl {
     }
   }
 
-  // Decorates |id| with FPFastMathMode AllowContract. Only valid with
-  // SPV_KHR_float_controls2. An instruction level FPFastMathMode overrides
-  // FPFastMathDefault instead of being combined with it, so this is skipped
-  // under UnsafeMath() to keep the Allow* flags set by the default.
-  void addAllowContractDecoration(SPIRVID id) {
+  // With SPV_KHR_float_controls2 the legacy SignedZeroInfNanPreserve execution
+  // mode is not allowed. It is expressed with FPFastMathDefault instead, see
+  // getFPFastMathDefaultMode().
+  bool LegacySignedZeroInfNanPreserve(FloatingPointType fp) {
+    return !clspv::Option::SpvKhrFloatControls2() &&
+           ExecutionModeSignedZeroInfNanPreserve(fp);
+  }
+
+  // Returns the FPFastMathDefault mask for floating point types of
+  // |bit_width| bits when using SPV_KHR_float_controls2.
+  //
+  // Omitting NotNaN, NotInf and NSZ requires them to be preserved, which
+  // Vulkan only allows when the device supports it for that width. Only
+  // request preservation for widths listed in -signed-zero-inf-nan-preserve.
+  // The OpenCL math options take precedence over it.
+  uint32_t getFPFastMathDefaultMode(unsigned bit_width) {
+    const uint32_t kNoSpecialValues = spv::FPFastMathModeNotNaNMask |
+                                      spv::FPFastMathModeNotInfMask |
+                                      spv::FPFastMathModeNSZMask;
+    FloatingPointType fp = bit_width == 16   ? FloatingPointType::fp16
+                           : bit_width == 64 ? FloatingPointType::fp64
+                                             : FloatingPointType::fp32;
+    uint32_t mode = spv::FPFastMathModeMaskNone;
+    if (!ExecutionModeSignedZeroInfNanPreserve(fp)) {
+      mode |= kNoSpecialValues;
+    }
+    if (clspv::Option::FiniteMath()) {
+      mode |= spv::FPFastMathModeNotNaNMask | spv::FPFastMathModeNotInfMask;
+    }
     if (clspv::Option::UnsafeMath()) {
+      mode |= spv::FPFastMathModeAllowContractMask |
+              spv::FPFastMathModeAllowReassocMask |
+              spv::FPFastMathModeAllowTransformMask |
+              spv::FPFastMathModeAllowRecipMask | spv::FPFastMathModeNSZMask;
+    }
+    return mode;
+  }
+
+  // Decorates the SPIR-V instruction |id| generated for |I| with
+  // FPFastMathMode AllowContract when contraction is allowed, either by the
+  // 'contract' flag of |I| or by -cl-mad-enable. Only applies to the
+  // operations that can be fused into a multiply-add (fmul, fadd, fsub and
+  // fneg). Only valid with SPV_KHR_float_controls2.
+  //
+  // An instruction level FPFastMathMode overrides FPFastMathDefault instead of
+  // being combined with it, so the default flags are kept. When the default
+  // already allows contraction the decoration is not needed.
+  void addContractDecoration(const Instruction &I, SPIRVID id) {
+    if (!clspv::Option::SpvKhrFloatControls2()) {
+      return;
+    }
+    switch (I.getOpcode()) {
+    case Instruction::FMul:
+    case Instruction::FAdd:
+    case Instruction::FSub:
+    case Instruction::FNeg:
+      break;
+    default:
+      return;
+    }
+    if (!clspv::Option::ClMadEnable() &&
+        !cast<FPMathOperator>(&I)->hasAllowContract()) {
+      return;
+    }
+    uint32_t mode =
+        getFPFastMathDefaultMode(I.getType()->getScalarSizeInBits());
+    if (mode & spv::FPFastMathModeAllowContractMask) {
       return;
     }
     SPIRVOperandVec Ops;
     Ops << id << spv::DecorationFPFastMathMode
-        << static_cast<uint32_t>(spv::FPFastMathModeAllowContractMask);
+        << (mode | static_cast<uint32_t>(spv::FPFastMathModeAllowContractMask));
     addSPIRVInst<kAnnotations>(spv::OpDecorate, Ops);
   }
 
@@ -675,10 +736,6 @@ struct SPIRVProducerPassImpl {
       SPIRVOperandVec Ops;
       Ops << RID << spv::DecorationNoContraction;
       addSPIRVInst<kAnnotations>(spv::OpDecorate, Ops);
-    }
-    if (clspv::Option::SpvKhrFloatControls2() && clspv::Option::ClMadEnable() &&
-        (Opcode == spv::OpFMul || Opcode == spv::OpFAdd)) {
-      addAllowContractDecoration(RID);
     }
     return RID;
   }
@@ -3659,9 +3716,9 @@ void SPIRVProducerPassImpl::GenerateModuleInfo() {
        DenormMode::flush_to_zero)) {
     addCapability(spv::CapabilityDenormFlushToZero);
   }
-  if (ExecutionModeSignedZeroInfNanPreserve(FloatingPointType::fp16) ||
-      ExecutionModeSignedZeroInfNanPreserve(FloatingPointType::fp32) ||
-      ExecutionModeSignedZeroInfNanPreserve(FloatingPointType::fp64)) {
+  if (LegacySignedZeroInfNanPreserve(FloatingPointType::fp16) ||
+      LegacySignedZeroInfNanPreserve(FloatingPointType::fp32) ||
+      LegacySignedZeroInfNanPreserve(FloatingPointType::fp64)) {
     addCapability(spv::CapabilitySignedZeroInfNanPreserve);
   }
   if (clspv::Option::VulkanMemoryModel()) {
@@ -3712,9 +3769,9 @@ void SPIRVProducerPassImpl::GenerateModuleInfo() {
        DenormMode::unspecified);
 
   bool hasSignedZero =
-      ExecutionModeSignedZeroInfNanPreserve(FloatingPointType::fp16) ||
-      ExecutionModeSignedZeroInfNanPreserve(FloatingPointType::fp32) ||
-      ExecutionModeSignedZeroInfNanPreserve(FloatingPointType::fp64);
+      LegacySignedZeroInfNanPreserve(FloatingPointType::fp16) ||
+      LegacySignedZeroInfNanPreserve(FloatingPointType::fp32) ||
+      LegacySignedZeroInfNanPreserve(FloatingPointType::fp64);
 
   if (SpvVersion() < SPIRVVersion::SPIRV_1_4 &&
       (hasConvertToF() || hasDenorms || hasSignedZero)) {
@@ -3910,20 +3967,14 @@ void SPIRVProducerPassImpl::GenerateModuleInfo() {
   // Instructions are then only allowed the transformations they are explicitly
   // decorated with.
   if (clspv::Option::SpvKhrFloatControls2()) {
-    uint32_t default_mode = spv::FPFastMathModeMaskNone;
-    if (clspv::Option::UnsafeMath()) {
-      default_mode = spv::FPFastMathModeAllowContractMask |
-                     spv::FPFastMathModeAllowReassocMask |
-                     spv::FPFastMathModeAllowTransformMask |
-                     spv::FPFastMathModeAllowRecipMask;
-    }
     for (auto *FPTy : {Type::getHalfTy(module->getContext()),
                        Type::getFloatTy(module->getContext()),
                        Type::getDoubleTy(module->getContext())}) {
       if (!TypeMap.count(FPTy)) {
         continue;
       }
-      auto mode_id = getSPIRVInt32Constant(default_mode);
+      auto mode_id = getSPIRVInt32Constant(
+          getFPFastMathDefaultMode(FPTy->getScalarSizeInBits()));
       auto type_id = getSPIRVType(FPTy);
       for (auto EntryPoint : EntryPoints) {
         Ops.clear();
@@ -3992,20 +4043,20 @@ void SPIRVProducerPassImpl::GenerateModuleInfo() {
 
     // Emit SignedZeroInfNanPreserve execution modes
     if (FP16() &&
-        ExecutionModeSignedZeroInfNanPreserve(FloatingPointType::fp16)) {
+        LegacySignedZeroInfNanPreserve(FloatingPointType::fp16)) {
       Ops.clear();
       Ops << EntryPoint.second << spv::ExecutionModeSignedZeroInfNanPreserve
           << 16;
       addSPIRVInst<kExecutionModes>(spv::OpExecutionMode, Ops);
     }
-    if (ExecutionModeSignedZeroInfNanPreserve(FloatingPointType::fp32)) {
+    if (LegacySignedZeroInfNanPreserve(FloatingPointType::fp32)) {
       Ops.clear();
       Ops << EntryPoint.second << spv::ExecutionModeSignedZeroInfNanPreserve
           << 32;
       addSPIRVInst<kExecutionModes>(spv::OpExecutionMode, Ops);
     }
     if (FP64() &&
-        ExecutionModeSignedZeroInfNanPreserve(FloatingPointType::fp64)) {
+        LegacySignedZeroInfNanPreserve(FloatingPointType::fp64)) {
       Ops.clear();
       Ops << EntryPoint.second << spv::ExecutionModeSignedZeroInfNanPreserve
           << 64;
@@ -6501,14 +6552,7 @@ void SPIRVProducerPassImpl::GenerateInstruction(Instruction &I) {
 
         Ops << I.getType() << a << b;
         RID = addSPIRVInst(opcode, Ops);
-        // With -cl-mad-enable the decoration was already added by
-        // addSPIRVInst.
-        if (clspv::Option::SpvKhrFloatControls2() &&
-            !clspv::Option::ClMadEnable() &&
-            (opcode == spv::OpFMul || opcode == spv::OpFAdd) &&
-            I.getFastMathFlags().allowContract()) {
-          addAllowContractDecoration(RID);
-        }
+        addContractDecoration(I, RID);
         if (shouldCanonicalize) {
           RID = GenerateCanonicalize(RID, I.getType());
         }
@@ -6522,6 +6566,7 @@ void SPIRVProducerPassImpl::GenerateInstruction(Instruction &I) {
 
       Ops << I.getType() << I.getOperand(0);
       RID = addSPIRVInst(spv::OpFNegate, Ops);
+      addContractDecoration(I, RID);
     } else if (I.getOpcode() == Instruction::Unreachable) {
       RID = addSPIRVInst(spv::OpUnreachable);
     } else {

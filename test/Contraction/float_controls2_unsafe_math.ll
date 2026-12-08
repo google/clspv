@@ -5,10 +5,11 @@
 
 ; An instruction level FPFastMathMode overrides FPFastMathDefault. Under
 ; -cl-unsafe-math-optimizations the default allows contract, reassoc, transform
-; and recip (0x70008), so no instruction may be decorated with a mode that
+; and recip (0x70008). Without -signed-zero-inf-nan-preserve it also allows
+; NotNaN, NotInf and NSZ (0xF). No instruction may be decorated with a mode that
 ; would drop the other flags.
 
-; CHECK: OpExecutionModeId {{.*}} FPFastMathDefault %float %uint_458760
+; CHECK: OpExecutionModeId {{.*}} FPFastMathDefault %float %uint_458767
 ; CHECK-NOT: FPFastMathMode
 ; CHECK-NOT: NoContraction
 ; CHECK: OpFMul
