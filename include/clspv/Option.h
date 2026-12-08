@@ -340,6 +340,9 @@ uint32_t PrintfBufferSize();
 // Returns true when compiling with '-cl-mad-enable'
 bool ClMadEnable();
 
+// Returns true when compiling with '-spv-khr-float-controls2'
+bool SpvKhrFloatControls2();
+
 // Returns true if cl_arm_integer_dot_product is enabled
 bool ArmIntegerDotProduct();
 

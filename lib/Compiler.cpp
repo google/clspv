@@ -1122,6 +1122,14 @@ int ParseOptions(const int argc, const char *const argv[]) {
     return -1;
   }
 
+  if (clspv::Option::SpvKhrFloatControls2()) {
+    if (clspv::Option::SpvVersion() < clspv::Option::SPIRVVersion::SPIRV_1_3) {
+      llvm::errs() << "error: -spv-khr-float-controls2 requires -spv-version "
+                      "1.3 or later\n";
+      return -1;
+    }
+  }
+
   if (clspv::Option::SupportsFmaKHR(16) && !clspv::Option::FP16()) {
     llvm::errs()
         << "error: Cannot set SpvKhrFma for fp16 if fp16 is not supported\n";

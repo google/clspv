@@ -538,6 +538,12 @@ static llvm::cl::list<clspv::Option::FloatingPointType> spv_khr_fma(
     llvm::cl::values(clEnumValN(clspv::Option::FloatingPointType::fp64, "64",
                                 "Enable SPV_KHR_fma for fp64")));
 
+static llvm::cl::opt<bool> spv_khr_float_controls2(
+    "spv-khr-float-controls2", llvm::cl::init(false),
+    llvm::cl::desc("Enable SPV_KHR_float_controls2. Honors the per-instruction "
+                   "'contract' fast-math flag of the input IR by decorating "
+                   "the instruction with FPFastMathMode AllowContract."));
+
 static llvm::cl::opt<uint32_t> memmove_alloca_limit(
     "memmove-alloca-limit",
     llvm::cl::desc(
@@ -780,6 +786,8 @@ bool SupportsFmaKHR(uint32_t scalarSizeInBits) {
   auto end = spv_khr_fma.end();
   return std::find(begin, end, fma) != end;
 }
+
+bool SpvKhrFloatControls2() { return spv_khr_float_controls2; }
 
 uint32_t MemmoveAllocaLimit() { return memmove_alloca_limit; }
 
