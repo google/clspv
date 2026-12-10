@@ -793,6 +793,25 @@ bool clspv::IsImageType(Type *type) {
   return false;
 }
 
+bool clspv::IsCooperativeMatrixType(const Type *type) {
+  if (!type)
+    return false;
+
+  if (auto *ext_ty = dyn_cast<TargetExtType>(type)) {
+    return ext_ty->getName() == "spirv.CooperativeMatrixKHR" &&
+           ext_ty->getNumTypeParameters() == 1 &&
+           ext_ty->getNumIntParameters() == 4;
+  }
+  return false;
+}
+
+TargetExtType *clspv::GetCooperativeMatrixType(Type *elem_ty, uint32_t scope,
+                                               uint32_t rows, uint32_t cols,
+                                               uint32_t use) {
+  return TargetExtType::get(elem_ty->getContext(), "spirv.CooperativeMatrixKHR",
+                            {elem_ty}, {scope, rows, cols, use});
+}
+
 bool clspv::IsSampledImageType(Type *type) {
   if (!IsImageType(type))
     return false;

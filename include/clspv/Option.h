@@ -346,8 +346,24 @@ bool SpvKhrFloatControls2();
 // Returns true if cl_arm_integer_dot_product is enabled
 bool ArmIntegerDotProduct();
 
+// Returns true if cl_intel_subgroup_matrix_multiply_accumulate is enabled
+bool IntelSubgroupMatrixMultiplyAccumulate();
+
 // Returns true if SPV_KHR_subgroup_uniform_control_flow is enabled
 bool SubgroupUniformControlFlow();
+
+// Returns true if native fp16 cooperative matrix accumulation is enabled
+bool CoopMatF16Acc();
+
+// Lowering layout mode for SPV_KHR_cooperative_matrix used by
+// cl_intel_subgroup_matrix_multiply_accumulate.
+enum class CoopMatLayoutMode : uint32_t {
+  Portable = 0,
+  Packed32RowACColB,
+};
+
+// Returns the cooperative matrix lowering layout mode.
+CoopMatLayoutMode CoopMatLayout();
 
 // Returns true if untyped pointers are enabled
 bool UntypedPointers();

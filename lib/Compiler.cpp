@@ -257,6 +257,10 @@ clang::TargetInfo *PrepareTargetInfo(CompilerInstance &instance) {
   if (!clspv::Option::FP64()) {
     Opts["cl_khr_fp64"] = false;
   }
+  if (!clspv::Option::IntelSubgroupMatrixMultiplyAccumulate()) {
+    Opts["cl_intel_subgroups"] = false;
+    Opts["cl_intel_subgroups_short"] = false;
+  }
 
   // Enable/Disable CL3.0 feature macros for unsupported features
   if (instance.getLangOpts().LangStd == clang::LangStandard::lang_opencl30) {
@@ -463,6 +467,13 @@ int SetCompilerInstanceOptions(
     instance.getPreprocessorOpts().addMacroDef("cl_khr_subgroup_ballot");
     instance.getPreprocessorOpts().addMacroDef(
         "cl_khr_subgroup_non_uniform_vote");
+  }
+
+  if (clspv::Option::IntelSubgroupMatrixMultiplyAccumulate()) {
+    instance.getPreprocessorOpts().addMacroDef("cl_intel_subgroups");
+    instance.getPreprocessorOpts().addMacroDef("cl_intel_subgroups_short");
+    instance.getPreprocessorOpts().addMacroDef(
+        "cl_intel_subgroup_matrix_multiply_accumulate");
   }
 
   if (clspv::Option::ArmIntegerDotProduct()) {
@@ -738,6 +749,10 @@ int RunPassPipeline(llvm::Module &M, llvm::raw_svector_ostream *binaryStream,
       pm.addPass(clspv::ReplaceOpenCLBuiltinPass());
       pm.addPass(clspv::LowerAddrSpaceCastPass());
     }
+
+    // Lower Intel subgroup block-read and matrix multiply-accumulate builtins
+    // before general builtin replacement and vector lowering passes.
+    pm.addPass(clspv::LowerIntelSubgroupMatrixPass());
 
     // ReplaceOpenCLBuiltinPass can generate vec8 and vec16 elements. It needs
     // to be before the potential LongVectorLoweringPass pass.
@@ -1138,6 +1153,28 @@ int ParseOptions(const int argc, const char *const argv[]) {
   if (clspv::Option::SupportsFmaKHR(64) && !clspv::Option::FP64()) {
     llvm::errs()
         << "error: Cannot set SpvKhrFma for fp64 if fp64 is not supported\n";
+    return -1;
+  }
+
+  if (clspv::Option::IntelSubgroupMatrixMultiplyAccumulate() &&
+      !clspv::Option::VulkanMemoryModel()) {
+    llvm::errs()
+        << "error: -cl-intel-subgroup-matrix-multiply-accumulate requires "
+           "-vulkan-memory-model\n";
+    return -1;
+  }
+
+  if (clspv::Option::IntelSubgroupMatrixMultiplyAccumulate() &&
+      !clspv::Option::LongVectorSupport()) {
+    llvm::errs()
+        << "error: -cl-intel-subgroup-matrix-multiply-accumulate requires "
+           "-long-vector\n";
+    return -1;
+  }
+
+  if (clspv::Option::CoopMatF16Acc() && !clspv::Option::FP16()) {
+    llvm::errs()
+        << "error: Cannot use -coopmat-f16-acc if fp16 is not supported\n";
     return -1;
   }
 
