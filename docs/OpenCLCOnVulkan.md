@@ -52,6 +52,9 @@ additional extensions:
   `-subgroup-uniform-control-flow` is used.
 - _SPV\_KHR\_vulkan\_memory\_model_ - to enable the Vulkan memory model prior to
   SPIR-V 1.5 when `-vulkan-memory-model` is used.
+- _SPV\_KHR\_cooperative\_matrix_ - to lower Intel subgroup matrix
+  multiply-accumulate builtins when
+  `-cl-intel-subgroup-matrix-multiply-accumulate` is used.
 
 The SPIR-V as produced from the OpenCL C language can make use of the following
 capabilities:
@@ -76,6 +79,8 @@ capabilities:
 - `Image1D` if a _write\_only_ image is used.
 - `Sampled1D` if a _read\_only_ image is used.
 - `GroupNonUniform` (see cl_khr_subgroups below)
+- `CooperativeMatrixKHR`, from the _SPV\_KHR\_cooperative\_matrix_ extension
+  (see cl_intel_subgroup_matrix_multiply_accumulate below)
 
 The command-line switch '-spv-version' can be used to specify the SPIR-V output version.
 Only '1.0' and '1.3' are currently supported, corresponding with vk versions '1.0' and '1.1'
@@ -924,6 +929,87 @@ These extension built-in functions are not supported:
 - `sub_group_commit_write_pipe()`
 - `get_kernel_sub_group_count_for_ndrange()`
 - `get_kernel_max_sub_group_size_for_ndrange()`
+
+#### cl_intel_subgroup_matrix_multiply_accumulate
+
+The `-cl-intel-subgroup-matrix-multiply-accumulate` option (which requires
+`-vulkan-memory-model`, and therefore SPIR-V 1.3 or higher, and `-long-vector`)
+conditionally defines `cl_intel_subgroup_matrix_multiply_accumulate`,
+`cl_intel_subgroups`, and `cl_intel_subgroups_short` and provides a partial
+implementation of those extensions, lowering supported builtins using portable
+`SPV_KHR_cooperative_matrix` (`OpCapability CooperativeMatrixKHR`)
+instructions:
+
+- `intel_sub_group_f16_f16_matrix_mad_k16` (requires FP16 support) and
+  same-signedness `intel_sub_group_i8_i8_matrix_mad_k32` and
+  `intel_sub_group_u8_u8_matrix_mad_k32` (require Int8 support) are lowered to
+  `OpCooperativeMatrixLoadKHR`, `OpCooperativeMatrixMulAddKHR`, and
+  `OpCooperativeMatrixStoreKHR` with 8x16 shapes (8x16x16 for FP16 and 8x16x32
+  for Int8), staging operands and materialized results through a per-subgroup
+  16-byte-aligned `Workgroup` scratch buffer (512 bytes per subgroup) without
+  relying on implementation-defined element-to-invocation register layouts.
+- Mixed-signedness 8-bit integer variants
+  (`intel_sub_group_i8_u8_matrix_mad_k32` and
+  `intel_sub_group_u8_i8_matrix_mad_k32`) are declared but rejected with a
+  diagnostic.
+- The `bf16` (`intel_sub_group_bf16_bf16_matrix_mad_k16`) and 4-bit integer
+  (`i4`/`u4` `k64`) variants from revision 1.1.0 of
+  `cl_intel_subgroup_matrix_multiply_accumulate` are not declared or supported.
+- From `cl_intel_subgroups` and `cl_intel_subgroups_short`, only `__global`
+  pointer `intel_sub_group_block_read{,_ui,_us}{,2,4,8}` builtins are
+  implemented; Intel subgroup shuffles, block writes, and image block
+  reads/writes are not supported.
+- Subgroup size and Vulkan requirements: the `shortN` `k16`/`k32` matrix
+  signatures require a subgroup size of 16. Kernels using `matrix_mad` builtins
+  automatically reflect `intel_reqd_sub_group_size(16)` in kernel attributes
+  (so runtimes such as clvk request subgroup size 16 via
+  `VK_EXT_subgroup_size_control`), and an explicit
+  `intel_reqd_sub_group_size(N)` with `N != 16` is rejected with a diagnostic.
+  The generated SPIR-V requires `VulkanMemoryModel`, `CooperativeMatrixKHR`,
+  `GroupNonUniform`, and `GroupNonUniformShuffle` (plus `Float16` or `Int8` as
+  used).
+- For `intel_sub_group_f16_f16_matrix_mad_k16`, `halfN` accumulators are
+  promoted to FP32 cooperative matrices and retain FP32 intermediate precision
+  across chained `matrix_mad` calls and promoted loop PHIs, rounding back to
+  `half` only when materialized for external uses.
+- The `-coopmat-layout=<mode>` option selects how cooperative matrix operands
+  and results are lowered:
+  - `portable` (default): stages operands through per-subgroup Workgroup scratch
+    memory using `OpCooperativeMatrixLoadKHR` and `OpCooperativeMatrixStoreKHR`
+    with subgroup barriers and no driver-specific layout assumptions. Direct
+    cross-lane Matrix A load folding in `portable` mode is strictly sound:
+    invocation-ID dimensions are treated as subgroup-uniform only when
+    `reqd_work_group_size` fixes that dimension to `1` under uniform
+    work-groups, and forward WAR checks skip stores through a distinct
+    `__global` kernel argument only when at least one side is qualified with
+    `restrict` (`noalias`). The scratch buffer consumes
+    `512 * ceil(workgroup_size / 16)` bytes of `Workgroup` memory (for example,
+    8 KiB for 256 work-items and 32 KiB for 1024 work-items) and is only
+    attached to entry points that use cooperative matrix staging. When
+    workgroup sizes are fixed by `reqd_work_group_size` with uniform
+    work-groups, the static size is reflected via `WorkgroupVariableSize`; when
+    sized dynamically from workgroup size specialization constants,
+    `NonSemantic.ClspvReflection` has no instruction for
+    specialization-constant-dependent Workgroup variable sizes, so
+    `WorkgroupVariableSize` is not emitted and runtimes (such as
+    `CL_KERNEL_LOCAL_MEM_SIZE` queries or shared-memory limit checks) will not
+    account for it automatically.
+  - `packed32-row-ac-col-b`: lowers directly in registers with
+    `OpCompositeInsert` and `OpCompositeExtract` (no Workgroup scratch or
+    barriers) for implementations at subgroup size 16 where each 32-bit dword
+    packs `P = 32 / elem_bits` consecutive elements, Matrix A and Accumulator C
+    pack along columns with rows striped across `16 / (Cols / P)` lanes
+    (`row = (lane / cols_dwords) + i * (16 / cols_dwords)`,
+    `col = (lane % cols_dwords) * P + j`), and Matrix B packs along rows with
+    one column per lane (`row = i * P + j`, `col = lane`). When Matrix A comes
+    directly from `intel_sub_group_block_read_us{2,4,8}`, the read is fused into
+    coalesced 32-bit loads. In addition, `packed32-row-ac-col-b` assumes linear
+    X-major subgroup assignment for Y/Z invocation-ID uniformity when
+    `reqd_work_group_size.x` is a multiple of 16 under uniform work-groups (and
+    the kernel uses no images or samplers), and assumes distinct `__global`
+    Matrix A and output kernel arguments do not alias for forward WAR
+    cross-lane load folding (kernels aliasing Matrix A with a later output
+    write must insert a `CLK_GLOBAL_MEM_FENCE` barrier or use `portable`).
 
 ### Numerical Compliance
 

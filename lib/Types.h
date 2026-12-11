@@ -72,6 +72,16 @@ bool IsSamplerType(llvm::Type *type);
 // Returns true if the given type is an image type.
 bool IsImageType(llvm::Type *type);
 
+// Returns true if |type| is a cooperative matrix target extension type
+// (`target("spirv.CooperativeMatrixKHR", ...)`).
+bool IsCooperativeMatrixType(const llvm::Type *type);
+
+// Returns `target("spirv.CooperativeMatrixKHR", elem_ty, scope, rows, cols,
+// use)`.
+llvm::TargetExtType *GetCooperativeMatrixType(llvm::Type *elem_ty,
+                                              uint32_t scope, uint32_t rows,
+                                              uint32_t cols, uint32_t use);
+
 // Returns the dimensionality of the image type. If |type| is not an
 // image, returns spv::DimMax.
 spv::Dim ImageDimensionality(llvm::Type *type);

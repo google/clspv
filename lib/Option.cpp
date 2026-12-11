@@ -513,6 +513,15 @@ static llvm::cl::opt<bool> cl_arm_integer_dot_product(
     "cl-arm-integer-dot-product", llvm::cl::init(false),
     llvm::cl::desc("Enable to cl_arm_integer_dot_product extension."));
 
+static llvm::cl::opt<bool> cl_intel_subgroup_matrix_multiply_accumulate(
+    "cl-intel-subgroup-matrix-multiply-accumulate", llvm::cl::init(false),
+    llvm::cl::desc(
+        "Enable cl_intel_subgroup_matrix_multiply_accumulate using portable "
+        "SPV_KHR_cooperative_matrix load/store/muladd (requires "
+        "-vulkan-memory-model, -long-vector, and subgroup size 16; "
+        "same-signedness int8 only and pointer block reads only for "
+        "cl_intel_subgroups/cl_intel_subgroups_short)."));
+
 static llvm::cl::opt<bool> no_subgroup_ifp(
     "cl-no-subgroup-ifp", llvm::cl::init(false),
     llvm::cl::desc("Indicate that kernels in this program do not require "
@@ -522,6 +531,24 @@ static llvm::cl::opt<bool> subgroup_uniform_control_flow(
     "subgroup-uniform-control-flow", llvm::cl::init(false),
     llvm::cl::desc(
         "Enable SPV_KHR_subgroup_uniform_control_flow for kernels."));
+
+static llvm::cl::opt<clspv::Option::CoopMatLayoutMode> coopmat_layout(
+    "coopmat-layout",
+    llvm::cl::init(clspv::Option::CoopMatLayoutMode::Portable),
+    llvm::cl::desc("Lowering layout for SPV_KHR_cooperative_matrix used by "
+                   "cl_intel_subgroup_matrix_multiply_accumulate"),
+    llvm::cl::values(
+        clEnumValN(clspv::Option::CoopMatLayoutMode::Portable, "portable",
+                   "Stage operands through Workgroup scratch with "
+                   "OpCooperativeMatrixLoadKHR/StoreKHR (default)"),
+        clEnumValN(clspv::Option::CoopMatLayoutMode::Packed32RowACColB,
+                   "packed32-row-ac-col-b",
+                   "Direct OpCompositeInsert/OpCompositeExtract register "
+                   "lowering for 32-bit dword-packed row-major striped A/C and "
+                   "column-major B (subgroup size 16; assumes X-major subgroup "
+                   "walk order on non-image kernels with uniform X%16==0 "
+                   "workgroups and non-aliasing distinct __global Matrix A "
+                   "vs. output kernel arguments)")));
 
 static llvm::cl::opt<bool>
     untyped_pointers("untyped-pointers", llvm::cl::init(false),
@@ -742,7 +769,13 @@ bool ClMadEnable() { return cl_mad_enable; }
 
 bool ArmIntegerDotProduct() { return cl_arm_integer_dot_product; }
 
+bool IntelSubgroupMatrixMultiplyAccumulate() {
+  return cl_intel_subgroup_matrix_multiply_accumulate;
+}
+
 bool SubgroupUniformControlFlow() { return subgroup_uniform_control_flow; }
+
+CoopMatLayoutMode CoopMatLayout() { return coopmat_layout; }
 
 bool UntypedPointers() { return untyped_pointers; }
 

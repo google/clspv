@@ -14,6 +14,7 @@
 
 #include <vector>
 
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/UniqueVector.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/IRBuilder.h"
@@ -22,6 +23,9 @@
 #include "llvm/IR/Operator.h"
 #include "llvm/Pass.h"
 
+#include "clspv/Option.h"
+
+#include "Types.h"
 #include "UndoInstCombinePass.h"
 
 #define DEBUG_TYPE "undoinstcombine"
@@ -67,6 +71,7 @@ bool clspv::UndoInstCombinePass::runOnFunction(Function &F) {
       changed |= UndoBoolVectorReduce(&I);
     }
   }
+  changed |= UndoUnsupportedSelect(F);
 
   return changed;
 }
@@ -352,5 +357,55 @@ bool clspv::UndoInstCombinePass::UndoBoolVectorReduce(Instruction *inst) {
   dead_.push_back(icmp);
   potentially_dead_.insert(cast);
 
+  return true;
+}
+
+bool clspv::UndoInstCombinePass::UndoUnsupportedSelect(Function &F) {
+  const bool ExpandAggregateSelects =
+      clspv::Option::SpvVersion() < clspv::Option::SPIRVVersion::SPIRV_1_4;
+  SmallVector<SelectInst *, 4> SelectsToExpand;
+  for (BasicBlock &BB : F) {
+    for (Instruction &I : BB) {
+      if (auto *SI = dyn_cast<SelectInst>(&I);
+          SI &&
+          (clspv::IsCooperativeMatrixType(SI->getType()) ||
+           (ExpandAggregateSelects && SI->getType()->isAggregateType()))) {
+        SelectsToExpand.push_back(SI);
+      }
+    }
+  }
+  if (SelectsToExpand.empty()) {
+    return false;
+  }
+
+  LLVMContext &C = F.getContext();
+  for (SelectInst *SI : SelectsToExpand) {
+    if (SI->getTrueValue() == SI->getFalseValue()) {
+      SI->replaceAllUsesWith(SI->getTrueValue());
+      SI->eraseFromParent();
+      continue;
+    }
+    if (auto *CondC = dyn_cast<ConstantInt>(SI->getCondition())) {
+      SI->replaceAllUsesWith(CondC->isOne() ? SI->getTrueValue()
+                                            : SI->getFalseValue());
+      SI->eraseFromParent();
+      continue;
+    }
+    BasicBlock *HeadBB = SI->getParent();
+    BasicBlock *TailBB =
+        HeadBB->splitBasicBlock(SI, HeadBB->getName() + ".sel.merge");
+    BasicBlock *TrueBB = BasicBlock::Create(C, "sel.true", &F, TailBB);
+    BasicBlock *FalseBB = BasicBlock::Create(C, "sel.false", &F, TailBB);
+    IRBuilder<>(TrueBB).CreateBr(TailBB);
+    IRBuilder<>(FalseBB).CreateBr(TailBB);
+    Instruction *OldTerm = HeadBB->getTerminator();
+    IRBuilder<>(OldTerm).CreateCondBr(SI->getCondition(), TrueBB, FalseBB);
+    OldTerm->eraseFromParent();
+    PHINode *Phi = IRBuilder<>(SI).CreatePHI(SI->getType(), 2, SI->getName());
+    Phi->addIncoming(SI->getTrueValue(), TrueBB);
+    Phi->addIncoming(SI->getFalseValue(), FalseBB);
+    SI->replaceAllUsesWith(Phi);
+    SI->eraseFromParent();
+  }
   return true;
 }
