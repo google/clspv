@@ -431,10 +431,11 @@ void tryLowerLoopPtrPhi(Value *PtrVal, Module &M, DominatorTree &DT,
 
   for (PHINode *P : Web.WebPhis) {
     IRBuilder<> GEPB(&*P->getParent()->getFirstInsertionPt());
-    Value *NewPtr = GEPB.CreateGEP(ElemTy, Web.CommonBasePtr, PhiIdxMap[P]);
-    if (Web.AllInBounds && !Web.WebGEPs.empty()) {
-      cast<GetElementPtrInst>(NewPtr)->setIsInBounds(true);
-    }
+    Value *NewPtr =
+        (Web.AllInBounds && !Web.WebGEPs.empty())
+            ? clspv::CreateInBoundsGEP(GEPB, ElemTy, Web.CommonBasePtr,
+                                       PhiIdxMap[P])
+            : clspv::CreateGEP(GEPB, ElemTy, Web.CommonBasePtr, PhiIdxMap[P]);
     DeadPtrCandidates.insert(cast<Instruction>(NewPtr));
     P->replaceAllUsesWith(NewPtr);
   }
@@ -2059,10 +2060,11 @@ Value *MatrixMadLowerer::cloneSimdIdExprForLane(
       NewIdxs.push_back(
           cloneSimdIdExprForLane(Idx, LaneVal, IsC1, Analysis, LB, CloneMap));
     }
-    NewVal = LB.CreateGEP(GEP->getSourceElementType(), NewPtr, NewIdxs);
-    if (GEP->isInBounds()) {
-      cast<GetElementPtrInst>(NewVal)->setIsInBounds(true);
-    }
+    NewVal = GEP->isInBounds()
+                 ? clspv::CreateInBoundsGEP(LB, GEP->getSourceElementType(),
+                                            NewPtr, NewIdxs)
+                 : clspv::CreateGEP(LB, GEP->getSourceElementType(), NewPtr,
+                                    NewIdxs);
   } else {
     llvm_unreachable("Unexpected instruction in SimdId ptr chain");
   }
