@@ -96,7 +96,7 @@ private:
   // Expands SelectInst on cooperative matrix TargetExtType (and aggregate
   // types when targeting SPIR-V < 1.4) back into a conditional branch and
   // PHINode, because SPIR-V OpSelect does not accept those types.
-  bool UndoCoopMatSelect(llvm::Function &F);
+  bool UndoUnsupportedSelect(llvm::Function &F);
 
   llvm::UniqueVector<llvm::Value *> potentially_dead_;
   std::vector<llvm::Instruction *> dead_;

@@ -46,6 +46,11 @@ declare i32 @llvm.smax.i32(i32, i32)
 ; CHECK: [UNIFORM]  %l_load = load i32, ptr addrspace(3) @local_arr
 ; CHECK: [DIVERGENT]  %p_load = load i32, ptr %priv
 ; CHECK: [DIVERGENT]  %gen_load = load i32, ptr addrspace(4) %genbuf
+; CHECK: [DIVERGENT]  %add_undef = add i32 %n, undef
+; CHECK: [DIVERGENT]  %add_poison = add i32 %n, poison
+; CHECK: [DIVERGENT]  %frz_undef = freeze i32 undef
+; CHECK: [DIVERGENT]  %frz_poison = freeze i32 poison
+; CHECK: [UNIFORM]  %frz_u = freeze i32 %sum_u
 define spir_kernel void @kernel_values(ptr addrspace(1) %gbuf, ptr addrspace(2) %cbuf, ptr addrspace(4) %genbuf, i32 %n) {
 entry:
   %priv = alloca i32, align 4
@@ -71,6 +76,11 @@ entry:
   %l_load = load i32, ptr addrspace(3) @local_arr, align 4
   %p_load = load i32, ptr %priv, align 4
   %gen_load = load i32, ptr addrspace(4) %genbuf, align 4
+  %add_undef = add i32 %n, undef
+  %add_poison = add i32 %n, poison
+  %frz_undef = freeze i32 undef
+  %frz_poison = freeze i32 poison
+  %frz_u = freeze i32 %sum_u
   ret void
 }
 

@@ -935,9 +935,10 @@ These extension built-in functions are not supported:
 The `-cl-intel-subgroup-matrix-multiply-accumulate` option (which requires
 `-vulkan-memory-model`, and therefore SPIR-V 1.3 or higher, and `-long-vector`)
 conditionally defines `cl_intel_subgroup_matrix_multiply_accumulate`,
-`cl_intel_subgroups`, and `cl_intel_subgroups_short` and lowers supported
-builtins using portable `SPV_KHR_cooperative_matrix`
-(`OpCapability CooperativeMatrixKHR`) instructions:
+`cl_intel_subgroups`, and `cl_intel_subgroups_short` and provides a partial
+implementation of those extensions, lowering supported builtins using portable
+`SPV_KHR_cooperative_matrix` (`OpCapability CooperativeMatrixKHR`)
+instructions:
 
 - `intel_sub_group_f16_f16_matrix_mad_k16` (requires FP16 support) and
   same-signedness `intel_sub_group_i8_i8_matrix_mad_k32` and
@@ -949,7 +950,11 @@ builtins using portable `SPV_KHR_cooperative_matrix`
   relying on implementation-defined element-to-invocation register layouts.
 - Mixed-signedness 8-bit integer variants
   (`intel_sub_group_i8_u8_matrix_mad_k32` and
-  `intel_sub_group_u8_i8_matrix_mad_k32`) are rejected with a diagnostic.
+  `intel_sub_group_u8_i8_matrix_mad_k32`) are declared but rejected with a
+  diagnostic.
+- The `bf16` (`intel_sub_group_bf16_bf16_matrix_mad_k16`) and 4-bit integer
+  (`i4`/`u4` `k64`) variants from revision 1.1.0 of
+  `cl_intel_subgroup_matrix_multiply_accumulate` are not declared or supported.
 - From `cl_intel_subgroups` and `cl_intel_subgroups_short`, only `__global`
   pointer `intel_sub_group_block_read{,_ui,_us}{,2,4,8}` builtins are
   implemented; Intel subgroup shuffles, block writes, and image block

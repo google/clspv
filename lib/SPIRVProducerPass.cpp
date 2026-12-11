@@ -318,10 +318,9 @@ struct SPIRVProducerPassImpl {
         HasVariablePointers(false), HasNonUniformPointers(false),
         HasConvertToF(false), HasIntegerDot(false), SamplerPointerTy(nullptr),
         SamplerDataTy(nullptr), WorkgroupSizeValueID(0), WorkgroupSizeVarID(0),
-        CoopMatScratchVarID(0), CoopMatScratchStructTyID(0),
-        CoopMatScratchPtrVec4TyID(0), CoopMatScratchPtrU32TyID(0),
-        TestOutput(out == nullptr), HasErrorOut(HasErrorOut),
-        OutputLog(OutputLog), HasError(false) {
+        CoopMatScratchSliceArrTyID(0), CoopMatScratchPtrVec4TyID(0),
+        CoopMatScratchPtrU32TyID(0), TestOutput(out == nullptr),
+        HasErrorOut(HasErrorOut), OutputLog(OutputLog), HasError(false) {
     addCapability(spv::CapabilityShader);
     if (clspv::Option::PhysicalStorageBuffers())
       addCapability(spv::CapabilityPhysicalStorageBufferAddresses);
@@ -460,17 +459,26 @@ struct SPIRVProducerPassImpl {
   void GenerateModuleInfo();
   void GenerateGlobalVar(GlobalVariable &GV);
   void GenerateWorkgroupVars();
+  struct CoopMatScratchInfo {
+    SPIRVID VarID;
+    SPIRVID StructTyID;
+  };
+
   void ValidateAndConfigureCoopMat();
-  void ensureCoopMatScratchVar();
+  CoopMatScratchInfo ensureCoopMatScratchVar(const Function *Fn);
   SPIRVID loadCoopMatSubgroupBuiltin(spv::BuiltIn BID);
   void emitCoopMatSubgroupBarrier();
-  SPIRVID emitCoopMatScratchPtr(SPIRVID PtrTyID, SPIRVID SubgroupId,
+  SPIRVID emitCoopMatScratchPtr(const CoopMatScratchInfo &Scratch,
+                                SPIRVID PtrTyID, SPIRVID SubgroupId,
                                 ArrayRef<SPIRVID> ExtraIdxs);
-  SPIRVID emitCoopMatLoadFromScratch(SPIRVID MatTyID, SPIRVID SubgroupId,
+  SPIRVID emitCoopMatLoadFromScratch(const CoopMatScratchInfo &Scratch,
+                                     SPIRVID MatTyID, SPIRVID SubgroupId,
                                      spv::CooperativeMatrixLayout Layout,
                                      uint32_t Vec4Stride);
-  SPIRVID emitCoopMatLoadRowMajor16(SPIRVID MatTyID, SPIRVID WordsVec4ID);
-  SPIRVID emitCoopMatLoadB(SPIRVID MatTyID, SPIRVID BLoID, SPIRVID BHiID);
+  SPIRVID emitCoopMatLoadRowMajor16(const Function *Fn, SPIRVID MatTyID,
+                                    SPIRVID WordsVec4ID);
+  SPIRVID emitCoopMatLoadB(const Function *Fn, SPIRVID MatTyID, SPIRVID BLoID,
+                           SPIRVID BHiID);
   SPIRVID emitCoopMatLoadC(CallInst *Call);
   SPIRVID emitCoopMatStore(CallInst *Call);
   SPIRVID emitCoopMatInsertPackedDwords(Type *MatTy, ArrayRef<SPIRVID> Vec4IDs);
@@ -915,12 +923,14 @@ private:
   SPIRVID WorkgroupSizeValueID;
   SPIRVID WorkgroupSizeVarID;
 
-  // Workgroup scratch variable for portable cooperative matrix load/store.
-  SPIRVID CoopMatScratchVarID;
-  SPIRVID CoopMatScratchStructTyID;
+  // Workgroup scratch variables for portable cooperative matrix load/store.
+  // Key 0 is the dynamic spec-constant-sized scratch variable; positive keys
+  // hold statically sized scratch variables keyed by subgroup count.
+  SPIRVID CoopMatScratchSliceArrTyID;
   SPIRVID CoopMatScratchPtrVec4TyID;
   SPIRVID CoopMatScratchPtrU32TyID;
-  SmallPtrSet<const Function *, 8> CoopMatScratchKernels;
+  std::map<uint32_t, CoopMatScratchInfo> CoopMatScratchVars;
+  DenseMap<const Function *, uint32_t> CoopMatScratchFuncSubgroups;
 
   bool TestOutput;
   bool *HasErrorOut;
@@ -2483,6 +2493,11 @@ SPIRVID SPIRVProducerPassImpl::getSPIRVType(Type *Ty, bool needs_layout) {
   case Type::StructTyID: {
     StructType *STy = cast<StructType>(Canonical);
 
+    // Runtime-array wrapper structs (`{[0 x T]}`) are decorated with Block
+    // whenever emitted with needs_layout=true (including Workgroup access
+    // chains for local arguments under -untyped-pointers that are not in
+    // ModuleOrderedResourceVars), and SPIR-V requires every member of a
+    // Block-decorated struct to carry an Offset decoration.
     if (STy->getNumElements() == 1 && STy->getElementType(0)->isArrayTy() &&
         cast<ArrayType>(STy->getElementType(0))->getNumElements() == 0) {
       StructTypesNeedingBlock.insert(STy);
@@ -3971,8 +3986,14 @@ void SPIRVProducerPassImpl::GenerateModuleInfo() {
         Ops << getValueMap()[PC];
       }
 
-      if (CoopMatScratchVarID.isValid() && CoopMatScratchKernels.count(F)) {
-        Ops << CoopMatScratchVarID;
+      if (auto It = CoopMatScratchFuncSubgroups.find(F);
+          It != CoopMatScratchFuncSubgroups.end()) {
+        uint32_t Key = BuiltinDimVec.empty() ? It->second : 0;
+        if (auto VarIt = CoopMatScratchVars.find(Key);
+            VarIt != CoopMatScratchVars.end() &&
+            VarIt->second.VarID.isValid()) {
+          Ops << VarIt->second.VarID;
+        }
       }
     }
 
@@ -4554,7 +4575,8 @@ SPIRVProducerPassImpl::GenerateClspvInstruction(CallInst *Call,
       RID = emitCoopMatInsertPackedDwords(
           Call->getType(), {getSPIRVValue(Call->getArgOperand(0))});
     } else {
-      RID = emitCoopMatLoadRowMajor16(getSPIRVType(Call->getType()),
+      RID = emitCoopMatLoadRowMajor16(Call->getFunction(),
+                                      getSPIRVType(Call->getType()),
                                       getSPIRVValue(Call->getArgOperand(0)));
     }
     break;
@@ -4566,7 +4588,7 @@ SPIRVProducerPassImpl::GenerateClspvInstruction(CallInst *Call,
           Call->getType(), {getSPIRVValue(Call->getArgOperand(0)),
                             getSPIRVValue(Call->getArgOperand(1))});
     } else {
-      RID = emitCoopMatLoadB(getSPIRVType(Call->getType()),
+      RID = emitCoopMatLoadB(Call->getFunction(), getSPIRVType(Call->getType()),
                              getSPIRVValue(Call->getArgOperand(0)),
                              getSPIRVValue(Call->getArgOperand(1)));
     }
@@ -4637,7 +4659,8 @@ void SPIRVProducerPassImpl::ValidateAndConfigureCoopMat() {
     HasError = true;
   };
 
-  CoopMatScratchKernels.clear();
+  CoopMatScratchVars.clear();
+  CoopMatScratchFuncSubgroups.clear();
   bool UsesCoopMat = false;
   bool UsesCoopMatF16 = false;
   bool UsesCoopMatI8 = false;
@@ -4738,10 +4761,54 @@ void SPIRVProducerPassImpl::ValidateAndConfigureCoopMat() {
   };
   PropagateToCallers(CoopMatFuncs);
   PropagateToCallers(CoopMatScratchFuncs);
-  for (Function *F : CoopMatScratchFuncs) {
-    if (!F->isDeclaration() &&
-        F->getCallingConv() == CallingConv::SPIR_KERNEL) {
-      CoopMatScratchKernels.insert(F);
+
+  // Partition scratch-using functions into call-graph connected components so
+  // independent kernels with different static reqd_work_group_size attributes
+  // each get a scratch variable sized for their own subgroup count, while
+  // kernels sharing a non-inlined scratch helper share one variable sized for
+  // the largest caller in the component.
+  DenseMap<Function *, SmallVector<Function *, 4>> ScratchAdj;
+  for (Function *Callee : CoopMatScratchFuncs) {
+    for (Function *Caller : CallersMap[Callee]) {
+      if (CoopMatScratchFuncs.count(Caller)) {
+        ScratchAdj[Callee].push_back(Caller);
+        ScratchAdj[Caller].push_back(Callee);
+      }
+    }
+  }
+  SmallPtrSet<Function *, 8> VisitedScratch;
+  for (Function &Seed : *module) {
+    if (!CoopMatScratchFuncs.count(&Seed) ||
+        !VisitedScratch.insert(&Seed).second) {
+      continue;
+    }
+    SmallVector<Function *, 8> Comp = {&Seed};
+    uint32_t CompMaxSubgroups = 1;
+    for (size_t i = 0; i < Comp.size(); ++i) {
+      Function *Cur = Comp[i];
+      if (!Cur->isDeclaration() &&
+          Cur->getCallingConv() == CallingConv::SPIR_KERNEL) {
+        if (const MDNode *MD = Cur->getMetadata("reqd_work_group_size");
+            MD && MD->getNumOperands() >= 3) {
+          uint64_t X =
+              mdconst::extract<ConstantInt>(MD->getOperand(0))->getZExtValue();
+          uint64_t Y =
+              mdconst::extract<ConstantInt>(MD->getOperand(1))->getZExtValue();
+          uint64_t Z =
+              mdconst::extract<ConstantInt>(MD->getOperand(2))->getZExtValue();
+          uint64_t Flat = X * Y * Z;
+          uint32_t NumSG = static_cast<uint32_t>((Flat + 15) / 16);
+          CompMaxSubgroups = std::max(CompMaxSubgroups, NumSG);
+        }
+      }
+      for (Function *Neighbor : ScratchAdj[Cur]) {
+        if (VisitedScratch.insert(Neighbor).second) {
+          Comp.push_back(Neighbor);
+        }
+      }
+    }
+    for (Function *F : Comp) {
+      CoopMatScratchFuncSubgroups[F] = CompMaxSubgroups;
     }
   }
 
@@ -4794,7 +4861,7 @@ void SPIRVProducerPassImpl::ValidateAndConfigureCoopMat() {
       !module->getGlobalVariable("__spirv_WorkgroupSize")) {
     for (Function &F : *module) {
       if (F.isDeclaration() || F.getCallingConv() != CallingConv::SPIR_KERNEL ||
-          !CoopMatScratchKernels.count(&F)) {
+          !CoopMatScratchFuncSubgroups.count(&F)) {
         continue;
       }
       if (!F.getMetadata("reqd_work_group_size") ||
@@ -4812,9 +4879,18 @@ void SPIRVProducerPassImpl::ValidateAndConfigureCoopMat() {
   }
 }
 
-void SPIRVProducerPassImpl::ensureCoopMatScratchVar() {
-  if (CoopMatScratchVarID.isValid()) {
-    return;
+SPIRVProducerPassImpl::CoopMatScratchInfo
+SPIRVProducerPassImpl::ensureCoopMatScratchVar(const Function *Fn) {
+  std::vector<SPIRVID> &BuiltinDimVec = getBuiltinDimVec();
+  uint32_t Key = 0;
+  if (BuiltinDimVec.empty()) {
+    Key = CoopMatScratchFuncSubgroups.lookup(Fn);
+    if (Key == 0) {
+      Key = 1;
+    }
+  }
+  if (auto It = CoopMatScratchVars.find(Key); It != CoopMatScratchVars.end()) {
+    return It->second;
   }
 
   LLVMContext &Context = module->getContext();
@@ -4823,10 +4899,34 @@ void SPIRVProducerPassImpl::ensureCoopMatScratchVar() {
   SPIRVID Int32TyID = getSPIRVType(Int32Ty);
   SPIRVID Vec4TyID = getSPIRVType(Vec4Int32Ty);
 
+  // Each subgroup gets 32 x v4uint (512 bytes, 16-byte aligned), which holds
+  // any 8x16 f16/f32/i32, 8x32 i8, 16x16 f16, or 32x16 i8 cooperative matrix
+  // and satisfies Vulkan's 16-byte alignment requirement for
+  // OpCooperativeMatrixLoadKHR and OpCooperativeMatrixStoreKHR.
+  auto *LocalPtrTy = PointerType::get(Context, AddressSpace::Local);
+  bool Untyped = Option::UntypedPointerAddressSpace(AddressSpace::Local);
+  if (!CoopMatScratchSliceArrTyID.isValid()) {
+    SPIRVID Cst32 = getSPIRVInt32Constant(32);
+    SPIRVOperandVec Ops;
+    Ops << Vec4TyID << Cst32;
+    CoopMatScratchSliceArrTyID = addSPIRVInst<kTypes>(spv::OpTypeArray, Ops);
+    if (Untyped) {
+      Ops.clear();
+      Ops << CoopMatScratchSliceArrTyID << spv::DecorationArrayStride << 16;
+      addSPIRVInst<kAnnotations>(spv::OpDecorate, Ops);
+
+      SPIRVID UntypedPtrTyID = getSPIRVPointerType(LocalPtrTy, nullptr);
+      CoopMatScratchPtrVec4TyID = UntypedPtrTyID;
+      CoopMatScratchPtrU32TyID = UntypedPtrTyID;
+    } else {
+      CoopMatScratchPtrVec4TyID = getSPIRVPointerType(LocalPtrTy, Vec4Int32Ty);
+      CoopMatScratchPtrU32TyID = getSPIRVPointerType(LocalPtrTy, Int32Ty);
+    }
+  }
+
   SPIRVID NumSubgroupsID;
   uint32_t StaticBytes = 0;
-  std::vector<SPIRVID> &BuiltinDimVec = getBuiltinDimVec();
-  if (!BuiltinDimVec.empty()) {
+  if (Key == 0) {
     // Size the per-subgroup Workgroup scratch array dynamically as
     // ceil((WGX * WGY * WGZ) / 16) = ((WGX * WGY * WGZ) + 15) >> 4 using
     // clspv's workgroup size specialization constants. Default spec constant
@@ -4853,80 +4953,44 @@ void SPIRVProducerPassImpl::ensureCoopMatScratchVar() {
         << WgPlus15 << Cst4;
     NumSubgroupsID = addSPIRVInst<kConstants>(spv::OpSpecConstantOp, Ops);
   } else {
-    uint32_t MaxSubgroups = 1;
-    for (Function &F : *module) {
-      if (F.isDeclaration() || F.getCallingConv() != CallingConv::SPIR_KERNEL ||
-          !CoopMatScratchKernels.count(&F)) {
-        continue;
-      }
-      if (const MDNode *MD = F.getMetadata("reqd_work_group_size")) {
-        uint64_t X =
-            mdconst::extract<ConstantInt>(MD->getOperand(0))->getZExtValue();
-        uint64_t Y =
-            mdconst::extract<ConstantInt>(MD->getOperand(1))->getZExtValue();
-        uint64_t Z =
-            mdconst::extract<ConstantInt>(MD->getOperand(2))->getZExtValue();
-        uint64_t Flat = X * Y * Z;
-        uint32_t NumSG = static_cast<uint32_t>((Flat + 15) / 16);
-        MaxSubgroups = std::max(MaxSubgroups, NumSG);
-      }
-    }
-    NumSubgroupsID = getSPIRVInt32Constant(MaxSubgroups);
-    StaticBytes = MaxSubgroups * 512;
+    NumSubgroupsID = getSPIRVInt32Constant(Key);
+    StaticBytes = Key * 512;
   }
 
-  // Each subgroup gets 32 x v4uint (512 bytes, 16-byte aligned), which holds
-  // any 8x16 f16/f32/i32, 8x32 i8, 16x16 f16, or 32x16 i8 cooperative matrix
-  // and satisfies Vulkan's 16-byte alignment requirement for
-  // OpCooperativeMatrixLoadKHR and OpCooperativeMatrixStoreKHR.
-  SPIRVID Cst32 = getSPIRVInt32Constant(32);
   SPIRVOperandVec Ops;
-  Ops << Vec4TyID << Cst32;
-  SPIRVID SliceArrTyID = addSPIRVInst<kTypes>(spv::OpTypeArray, Ops);
-
-  Ops.clear();
-  Ops << SliceArrTyID << NumSubgroupsID;
+  Ops << CoopMatScratchSliceArrTyID << NumSubgroupsID;
   SPIRVID ScratchArrTyID = addSPIRVInst<kTypes>(spv::OpTypeArray, Ops);
 
-  auto *LocalPtrTy = PointerType::get(Context, AddressSpace::Local);
-  if (Option::UntypedPointerAddressSpace(AddressSpace::Local)) {
-    Ops.clear();
-    Ops << SliceArrTyID << spv::DecorationArrayStride << 16;
-    addSPIRVInst<kAnnotations>(spv::OpDecorate, Ops);
-
+  CoopMatScratchInfo Info;
+  if (Untyped) {
     Ops.clear();
     Ops << ScratchArrTyID << spv::DecorationArrayStride << 512;
     addSPIRVInst<kAnnotations>(spv::OpDecorate, Ops);
 
     Ops.clear();
     Ops << ScratchArrTyID;
-    CoopMatScratchStructTyID = addSPIRVInst<kTypes>(spv::OpTypeStruct, Ops);
+    Info.StructTyID = addSPIRVInst<kTypes>(spv::OpTypeStruct, Ops);
 
     Ops.clear();
-    Ops << CoopMatScratchStructTyID << spv::DecorationBlock;
+    Ops << Info.StructTyID << spv::DecorationBlock;
     addSPIRVInst<kAnnotations>(spv::OpDecorate, Ops);
 
     Ops.clear();
-    Ops << CoopMatScratchStructTyID << 0 << spv::DecorationOffset << 0;
+    Ops << Info.StructTyID << 0 << spv::DecorationOffset << 0;
     addSPIRVInst<kAnnotations>(spv::OpMemberDecorate, Ops);
 
-    SPIRVID UntypedPtrTyID = getSPIRVPointerType(LocalPtrTy, nullptr);
-    CoopMatScratchPtrVec4TyID = UntypedPtrTyID;
-    CoopMatScratchPtrU32TyID = UntypedPtrTyID;
-    CoopMatScratchVarID = addSPIRVGlobalVariable(
-        UntypedPtrTyID, spv::StorageClassWorkgroup, CoopMatScratchStructTyID,
+    Info.VarID = addSPIRVGlobalVariable(
+        CoopMatScratchPtrVec4TyID, spv::StorageClassWorkgroup, Info.StructTyID,
         /*InitID=*/SPIRVID(0), /*add_interface=*/false);
   } else {
     Ops.clear();
     Ops << spv::StorageClassWorkgroup << ScratchArrTyID;
     SPIRVID ScratchPtrTyID = addSPIRVInst<kTypes>(spv::OpTypePointer, Ops);
 
-    CoopMatScratchPtrVec4TyID = getSPIRVPointerType(LocalPtrTy, Vec4Int32Ty);
-    CoopMatScratchPtrU32TyID = getSPIRVPointerType(LocalPtrTy, Int32Ty);
-    CoopMatScratchVarID =
-        addSPIRVGlobalVariable(ScratchPtrTyID, spv::StorageClassWorkgroup,
-                               /*DataTypeID=*/SPIRVID(0), /*InitID=*/SPIRVID(0),
-                               /*add_interface=*/false);
+    Info.VarID = addSPIRVGlobalVariable(
+        ScratchPtrTyID, spv::StorageClassWorkgroup,
+        /*DataTypeID=*/SPIRVID(0), /*InitID=*/SPIRVID(0),
+        /*add_interface=*/false);
   }
 
   // NonSemantic.ClspvReflection WorkgroupVariableSize encodes a constant byte
@@ -4935,8 +4999,10 @@ void SPIRVProducerPassImpl::ensureCoopMatScratchVar() {
   // the current reflection instruction set.
   if (StaticBytes > 0) {
     WorkgroupVariableSizeMap.insert(
-        std::make_pair(CoopMatScratchVarID.get(), StaticBytes));
+        std::make_pair(Info.VarID.get(), StaticBytes));
   }
+  CoopMatScratchVars[Key] = Info;
+  return Info;
 }
 
 SPIRVID SPIRVProducerPassImpl::loadCoopMatSubgroupBuiltin(spv::BuiltIn BID) {
@@ -4958,14 +5024,15 @@ void SPIRVProducerPassImpl::emitCoopMatSubgroupBarrier() {
 }
 
 SPIRVID SPIRVProducerPassImpl::emitCoopMatScratchPtr(
-    SPIRVID PtrTyID, SPIRVID SubgroupId, ArrayRef<SPIRVID> ExtraIdxs) {
+    const CoopMatScratchInfo &Scratch, SPIRVID PtrTyID, SPIRVID SubgroupId,
+    ArrayRef<SPIRVID> ExtraIdxs) {
   SPIRVOperandVec Ops;
   bool Untyped = Option::UntypedPointerAddressSpace(AddressSpace::Local);
   if (Untyped) {
-    Ops << PtrTyID << CoopMatScratchStructTyID << CoopMatScratchVarID
+    Ops << PtrTyID << Scratch.StructTyID << Scratch.VarID
         << getSPIRVInt32Constant(0) << SubgroupId;
   } else {
-    Ops << PtrTyID << CoopMatScratchVarID << SubgroupId;
+    Ops << PtrTyID << Scratch.VarID << SubgroupId;
   }
   for (SPIRVID Idx : ExtraIdxs) {
     Ops << Idx;
@@ -4975,11 +5042,12 @@ SPIRVID SPIRVProducerPassImpl::emitCoopMatScratchPtr(
 }
 
 SPIRVID SPIRVProducerPassImpl::emitCoopMatLoadFromScratch(
-    SPIRVID MatTyID, SPIRVID SubgroupId, spv::CooperativeMatrixLayout Layout,
-    uint32_t Vec4Stride) {
+    const CoopMatScratchInfo &Scratch, SPIRVID MatTyID, SPIRVID SubgroupId,
+    spv::CooperativeMatrixLayout Layout, uint32_t Vec4Stride) {
   emitCoopMatSubgroupBarrier();
 
-  SPIRVID BasePtr = emitCoopMatScratchPtr(CoopMatScratchPtrVec4TyID, SubgroupId,
+  SPIRVID BasePtr = emitCoopMatScratchPtr(Scratch, CoopMatScratchPtrVec4TyID,
+                                          SubgroupId,
                                           {getSPIRVInt32Constant(0)});
   bool Untyped = Option::UntypedPointerAddressSpace(AddressSpace::Local);
   SPIRVID LayoutID = getSPIRVInt32Constant(Layout);
@@ -4996,9 +5064,10 @@ SPIRVID SPIRVProducerPassImpl::emitCoopMatLoadFromScratch(
 }
 
 SPIRVID
-SPIRVProducerPassImpl::emitCoopMatLoadRowMajor16(SPIRVID MatTyID,
+SPIRVProducerPassImpl::emitCoopMatLoadRowMajor16(const Function *Fn,
+                                                 SPIRVID MatTyID,
                                                  SPIRVID WordsVec4ID) {
-  ensureCoopMatScratchVar();
+  CoopMatScratchInfo Scratch = ensureCoopMatScratchVar(Fn);
 
   Type *Int32Ty = Type::getInt32Ty(module->getContext());
   SPIRVID SubgroupId = loadCoopMatSubgroupBuiltin(spv::BuiltInSubgroupId);
@@ -5041,20 +5110,21 @@ SPIRVProducerPassImpl::emitCoopMatLoadRowMajor16(SPIRVID MatTyID,
       Ops << Int32Ty << VecBase << getSPIRVInt32Constant(r * 2);
       VecIdx = addSPIRVInst(spv::OpIAdd, Ops);
     }
-    SPIRVID Ptr = emitCoopMatScratchPtr(CoopMatScratchPtrU32TyID, SubgroupId,
-                                        {VecIdx, CompIdx});
+    SPIRVID Ptr = emitCoopMatScratchPtr(Scratch, CoopMatScratchPtrU32TyID,
+                                        SubgroupId, {VecIdx, CompIdx});
     Ops.clear();
     Ops << Ptr << Word << StoreMemAccess << 4u;
     addSPIRVInst(spv::OpStore, Ops);
   }
 
-  return emitCoopMatLoadFromScratch(MatTyID, SubgroupId,
+  return emitCoopMatLoadFromScratch(Scratch, MatTyID, SubgroupId,
                                     spv::CooperativeMatrixLayoutRowMajorKHR, 2);
 }
 
-SPIRVID SPIRVProducerPassImpl::emitCoopMatLoadB(SPIRVID MatTyID, SPIRVID BLoID,
+SPIRVID SPIRVProducerPassImpl::emitCoopMatLoadB(const Function *Fn,
+                                                SPIRVID MatTyID, SPIRVID BLoID,
                                                 SPIRVID BHiID) {
-  ensureCoopMatScratchVar();
+  CoopMatScratchInfo Scratch = ensureCoopMatScratchVar(Fn);
 
   Type *Int32Ty = Type::getInt32Ty(module->getContext());
   SPIRVID SubgroupId = loadCoopMatSubgroupBuiltin(spv::BuiltInSubgroupId);
@@ -5073,20 +5143,21 @@ SPIRVID SPIRVProducerPassImpl::emitCoopMatLoadB(SPIRVID MatTyID, SPIRVID BLoID,
   uint32_t MemAccess =
       spv::MemoryAccessAlignedMask | spv::MemoryAccessNonPrivatePointerKHRMask;
 
-  SPIRVID Ptr0 =
-      emitCoopMatScratchPtr(CoopMatScratchPtrVec4TyID, SubgroupId, {VecIdx0});
+  SPIRVID Ptr0 = emitCoopMatScratchPtr(Scratch, CoopMatScratchPtrVec4TyID,
+                                       SubgroupId, {VecIdx0});
   Ops.clear();
   Ops << Ptr0 << BLoID << MemAccess << 16u;
   addSPIRVInst(spv::OpStore, Ops);
 
-  SPIRVID Ptr1 =
-      emitCoopMatScratchPtr(CoopMatScratchPtrVec4TyID, SubgroupId, {VecIdx1});
+  SPIRVID Ptr1 = emitCoopMatScratchPtr(Scratch, CoopMatScratchPtrVec4TyID,
+                                       SubgroupId, {VecIdx1});
   Ops.clear();
   Ops << Ptr1 << BHiID << MemAccess << 16u;
   addSPIRVInst(spv::OpStore, Ops);
 
   return emitCoopMatLoadFromScratch(
-      MatTyID, SubgroupId, spv::CooperativeMatrixLayoutColumnMajorKHR, 2);
+      Scratch, MatTyID, SubgroupId, spv::CooperativeMatrixLayoutColumnMajorKHR,
+      2);
 }
 
 SPIRVID SPIRVProducerPassImpl::emitCoopMatLoadC(CallInst *Call) {
@@ -5095,7 +5166,7 @@ SPIRVID SPIRVProducerPassImpl::emitCoopMatLoadC(CallInst *Call) {
   SPIRVID MatTyID = getSPIRVType(MatTy);
   SPIRVID CLoID = getSPIRVValue(Call->getArgOperand(0));
 
-  ensureCoopMatScratchVar();
+  CoopMatScratchInfo Scratch = ensureCoopMatScratchVar(Call->getFunction());
 
   Type *Int32Ty = Type::getInt32Ty(module->getContext());
   SPIRVID CHiID = getSPIRVValue(Call->getArgOperand(1));
@@ -5133,19 +5204,19 @@ SPIRVID SPIRVProducerPassImpl::emitCoopMatLoadC(CallInst *Call) {
       Ops << Int32Ty << VecOff << getSPIRVInt32Constant(r * 4);
       VecIdx = addSPIRVInst(spv::OpIAdd, Ops);
     }
-    SPIRVID Ptr = emitCoopMatScratchPtr(CoopMatScratchPtrU32TyID, SubgroupId,
-                                        {VecIdx, CompIdx});
+    SPIRVID Ptr = emitCoopMatScratchPtr(Scratch, CoopMatScratchPtrU32TyID,
+                                        SubgroupId, {VecIdx, CompIdx});
     Ops.clear();
     Ops << Ptr << WordID << MemAccess << 4u;
     addSPIRVInst(spv::OpStore, Ops);
   }
 
-  return emitCoopMatLoadFromScratch(MatTyID, SubgroupId,
+  return emitCoopMatLoadFromScratch(Scratch, MatTyID, SubgroupId,
                                     spv::CooperativeMatrixLayoutRowMajorKHR, 4);
 }
 
 SPIRVID SPIRVProducerPassImpl::emitCoopMatStore(CallInst *Call) {
-  ensureCoopMatScratchVar();
+  CoopMatScratchInfo Scratch = ensureCoopMatScratchVar(Call->getFunction());
 
   auto *MatTy = cast<TargetExtType>(Call->getArgOperand(0)->getType());
   Type *ElemCTy = MatTy->getTypeParameter(0);
@@ -5157,7 +5228,8 @@ SPIRVID SPIRVProducerPassImpl::emitCoopMatStore(CallInst *Call) {
   SPIRVID LaneId =
       loadCoopMatSubgroupBuiltin(spv::BuiltInSubgroupLocalInvocationId);
 
-  SPIRVID BasePtr = emitCoopMatScratchPtr(CoopMatScratchPtrVec4TyID, SubgroupId,
+  SPIRVID BasePtr = emitCoopMatScratchPtr(Scratch, CoopMatScratchPtrVec4TyID,
+                                          SubgroupId,
                                           {getSPIRVInt32Constant(0)});
   bool Untyped = Option::UntypedPointerAddressSpace(AddressSpace::Local);
   constexpr uint32_t Vec4Stride = 4;
@@ -5191,8 +5263,8 @@ SPIRVID SPIRVProducerPassImpl::emitCoopMatStore(CallInst *Call) {
       Ops << Int32Ty << VecOff << getSPIRVInt32Constant(r * Vec4Stride);
       VecIdx = addSPIRVInst(spv::OpIAdd, Ops);
     }
-    SPIRVID Ptr = emitCoopMatScratchPtr(CoopMatScratchPtrU32TyID, SubgroupId,
-                                        {VecIdx, CompIdx});
+    SPIRVID Ptr = emitCoopMatScratchPtr(Scratch, CoopMatScratchPtrU32TyID,
+                                        SubgroupId, {VecIdx, CompIdx});
     Ops.clear();
     Ops << Int32Ty << Ptr << MemAccess << 4u;
     SPIRVID WordID = addSPIRVInst(spv::OpLoad, Ops);

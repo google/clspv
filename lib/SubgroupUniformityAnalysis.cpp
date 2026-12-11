@@ -163,6 +163,12 @@ bool isUniformInvocationIdLoad(const LoadInst *LI, const Module &M,
   if (!UniformDims.any()) {
     return false;
   }
+  const DataLayout &DL = M.getDataLayout();
+  Type *LoadTy = LI->getType();
+  if (!LoadTy->isSized() || LoadTy->isVectorTy() || LoadTy->isAggregateType() ||
+      DL.getTypeStoreSize(LoadTy).getFixedValue() != 4) {
+    return false;
+  }
   const auto *GEP = dyn_cast<GEPOperator>(LI->getPointerOperand());
   if (!GEP) {
     return false;
@@ -176,7 +182,6 @@ bool isUniformInvocationIdLoad(const LoadInst *LI, const Module &M,
       Name != "__spirv_GlobalInvocationId") {
     return false;
   }
-  const DataLayout &DL = M.getDataLayout();
   APInt OffsetBytes(DL.getIndexTypeSizeInBits(GEP->getType()), 0);
   if (!GEP->accumulateConstantOffset(DL, OffsetBytes)) {
     return false;
@@ -199,7 +204,7 @@ bool isUniformInvocationIdLoad(const LoadInst *LI, const Module &M,
 // if EEI does not match that pattern; otherwise returns whether the extracted
 // dimension is uniform in UniformDims.
 std::optional<bool>
-isUniformInvocationIdExtract(const ExtractElementInst *EEI,
+isUniformInvocationIdExtract(const ExtractElementInst *EEI, const Module &M,
                              const UniformInvocationIdDims &UniformDims) {
   const auto *LI = dyn_cast<LoadInst>(EEI->getVectorOperand());
   if (!LI) {
@@ -213,6 +218,15 @@ isUniformInvocationIdExtract(const ExtractElementInst *EEI,
   if (Name != "__spirv_LocalInvocationId" &&
       Name != "__spirv_GlobalInvocationId") {
     return std::nullopt;
+  }
+  if (!LI->isSimple()) {
+    return false;
+  }
+  const auto *VTy = dyn_cast<FixedVectorType>(LI->getType());
+  const DataLayout &DL = M.getDataLayout();
+  if (!VTy || !VTy->getElementType()->isSized() ||
+      DL.getTypeStoreSize(VTy->getElementType()).getFixedValue() != 4) {
+    return false;
   }
   const auto *Idx = dyn_cast<ConstantInt>(EEI->getIndexOperand());
   return Idx && Idx->getBitWidth() <= 64 &&
@@ -435,7 +449,7 @@ bool SubgroupUniformChecker::isCallUniform(const CallInst *CI) {
 
 bool SubgroupUniformChecker::isExtractElementUniform(
     const ExtractElementInst *EEI) {
-  if (auto IdUniform = isUniformInvocationIdExtract(EEI, UniformDims)) {
+  if (auto IdUniform = isUniformInvocationIdExtract(EEI, M, UniformDims)) {
     return recordUniformity(EEI, *IdUniform);
   }
   Memo[EEI] = UniformityState::kInProgress;
@@ -481,7 +495,7 @@ bool SubgroupUniformChecker::isValueUniform(const Value *V) {
   if (const auto *GV = dyn_cast<GlobalVariable>(V)) {
     return recordUniformity(V, isUniformGlobalVar(GV));
   }
-  if (isa<ConstantData>(V) || isa<Function>(V)) {
+  if ((isa<ConstantData>(V) && !isa<UndefValue>(V)) || isa<Function>(V)) {
     return recordUniformity(V, true);
   }
   if (const auto *CE = dyn_cast<ConstantExpr>(V)) {

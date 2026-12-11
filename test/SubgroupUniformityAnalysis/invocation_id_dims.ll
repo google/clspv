@@ -101,6 +101,36 @@ entry:
   ret void
 }
 
+; Wide, vector, volatile, and non-32-bit element loads from invocation-ID
+; globals must not be misclassified as uniform even when offset 0 maps to a
+; uniform dimension (x=1, y=0, z=1).
+; PORTABLE-LABEL: SubgroupUniformityInfo for function 'size_one_xz_wide_loads':
+; PORTABLE: Uniform invocation-ID dims: x=1 y=0 z=1
+; PORTABLE: [UNIFORM]  %scalar_x = load i32, ptr addrspace(5) %gep0
+; PORTABLE: [DIVERGENT]  %vec3_gep = load <3 x i32>, ptr addrspace(5) %gep0
+; PORTABLE: [DIVERGENT]  %ext_y_from_gep = extractelement <3 x i32> %vec3_gep, i32 1
+; PORTABLE: [DIVERGENT]  %vec2_gep = load <2 x i32>, ptr addrspace(5) %gep0
+; PORTABLE: [DIVERGENT]  %i64_gep = load i64, ptr addrspace(5) %gep0
+; PORTABLE: [DIVERGENT]  %vol_vec = load volatile <3 x i32>, ptr addrspace(5) @__spirv_GlobalInvocationId
+; PORTABLE: [DIVERGENT]  %ext_z_vol = extractelement <3 x i32> %vol_vec, i32 2
+; PORTABLE: [DIVERGENT]  %narrow_vec = load <6 x i16>, ptr addrspace(5) @__spirv_GlobalInvocationId
+; PORTABLE: [DIVERGENT]  %ext_narrow_z = extractelement <6 x i16> %narrow_vec, i32 2
+define spir_kernel void @size_one_xz_wide_loads() !reqd_work_group_size !3 {
+entry:
+  %gep0 = getelementptr <3 x i32>, ptr addrspace(5) @__spirv_LocalInvocationId, i32 0, i32 0
+  %scalar_x = load i32, ptr addrspace(5) %gep0, align 4
+  %vec3_gep = load <3 x i32>, ptr addrspace(5) %gep0, align 16
+  %ext_y_from_gep = extractelement <3 x i32> %vec3_gep, i32 1
+  %vec2_gep = load <2 x i32>, ptr addrspace(5) %gep0, align 8
+  %i64_gep = load i64, ptr addrspace(5) %gep0, align 8
+  %vol_vec = load volatile <3 x i32>, ptr addrspace(5) @__spirv_GlobalInvocationId, align 16
+  %ext_z_vol = extractelement <3 x i32> %vol_vec, i32 2
+  %narrow_vec = load <6 x i16>, ptr addrspace(5) @__spirv_GlobalInvocationId, align 16
+  %ext_narrow_z = extractelement <6 x i16> %narrow_vec, i32 2
+  ret void
+}
+
 !0 = !{i32 16, i32 1, i32 1}
 !1 = !{i32 16, i32 4, i32 2}
 !2 = !{i32 8, i32 4, i32 2}
+!3 = !{i32 1, i32 16, i32 1}

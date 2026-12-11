@@ -18,8 +18,10 @@
 #include <optional>
 #include <tuple>
 
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/DepthFirstIterator.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/IR/CFG.h"
@@ -800,7 +802,7 @@ PeeledIdx peelIdxConst(Value *V, unsigned IdxBits) {
   } else if (BO->getOpcode() == Instruction::Or) {
     auto *PDI = dyn_cast<PossiblyDisjointInst>(BO);
     bool Disjoint = (PDI && PDI->isDisjoint()) ||
-                    (isSimdIdCall(Other) && (CI->getZExtValue() & 15u) == 0);
+                    (isSimdIdCall(Other) && (ExtractOff(CI) & 15) == 0);
     if (Disjoint && (SafeThroughCast || ZExt || !CI->getValue().isNegative())) {
       return {Other, ExtractOff(CI), ZExt};
     }
@@ -860,6 +862,7 @@ private:
     uint64_t FlatElemSize = 0;
     Type *FlatElemTy = nullptr;
     Type *IdxTy = nullptr;
+    APInt ConstFlatOff;
     int PhiGepIdx = -1;
     int SimdGepIdx = -1;
     bool FoldSimdIntoPhi = false;
@@ -949,11 +952,10 @@ private:
                                DirectLoadGepPlan &Plan);
   Value *padLoadedWordsToVec4(Value *Loaded, IRBuilder<> &LB);
   void recordPeeledIdxDeadCandidates(Value *OrigIdx, Value *PeeledBase);
-  std::pair<Value *, int64_t>
-  buildFlattenedLaneIdx(const DirectLoadAnalysis &Analysis,
-                        const DirectLoadGepPlan &Plan, Value *LaneVal,
-                        bool IsC1, IRBuilder<> &LB);
-  Value *buildOffsetIndex(Value *DynIdx, int64_t ConstOff, Type *IdxTy,
+  Value *buildFlattenedLaneIdx(const DirectLoadAnalysis &Analysis,
+                               const DirectLoadGepPlan &Plan, Value *LaneVal,
+                               bool IsC1, IRBuilder<> &LB);
+  Value *buildOffsetIndex(Value *DynIdx, const APInt &ConstOff,
                           IRBuilder<> &LB);
   Value *emitScalarI32LaneLoad(const DirectLoadAnalysis &Analysis,
                                const DirectLoadGepPlan &Plan, Value *LaneVal,
@@ -1115,8 +1117,8 @@ MatrixMadLowerer::getRaceFreedomInfo(Function *Fn) {
 }
 
 void MatrixMadLowerer::collectFunctionCallsAndPhis(Function &CallerFn) {
-  for (BasicBlock &BB : CallerFn) {
-    for (Instruction &I : BB) {
+  auto VisitBlock = [&](BasicBlock *BB) {
+    for (Instruction &I : *BB) {
       if (auto *Phi = dyn_cast<PHINode>(&I);
           Phi && Phi->getType() == CallRetTy &&
           PromotablePhis.insert(Phi).second) {
@@ -1126,6 +1128,22 @@ void MatrixMadLowerer::collectFunctionCallsAndPhis(Function &CallerFn) {
         MadCallIndex[CI] = MadCalls.size();
         MadCalls.push_back(CI);
       }
+    }
+  };
+
+  SmallPtrSet<BasicBlock *, 16> Visited;
+  DominatorTree &DT = getDomTree(&CallerFn);
+  if (DomTreeNode *Root = DT.getRootNode()) {
+    for (DomTreeNode *Node : depth_first(Root)) {
+      BasicBlock *BB = Node->getBlock();
+      if (Visited.insert(BB).second) {
+        VisitBlock(BB);
+      }
+    }
+  }
+  for (BasicBlock &BB : CallerFn) {
+    if (Visited.insert(&BB).second) {
+      VisitBlock(&BB);
     }
   }
 }
@@ -2058,10 +2076,38 @@ void MatrixMadLowerer::planFlattenedGepFolding(
   unsigned IdxBits = DL.getIndexTypeSizeInBits(Plan.GepBase->getType());
   Plan.IdxTy = IntegerType::get(C, IdxBits);
 
+  auto AbortFlattening = [&]() {
+    Plan.UseScalarI32Loads = false;
+    Plan.UseFlattenedBaseGep = false;
+    Plan.FoldSimdIntoPhi = false;
+  };
+
+  APInt ConstFlatOff(IdxBits, 0);
   Plan.PeeledIdxs.reserve(Plan.GepChain.size());
   for (size_t idx = 0; idx < Plan.GepChain.size(); ++idx) {
     GetElementPtrInst *G = Plan.GepChain[idx];
+    uint64_t Scale =
+        DL.getTypeAllocSize(G->getSourceElementType()) / Plan.FlatElemSize;
+    if (APInt(64, Scale).getActiveBits() >= IdxBits) {
+      AbortFlattening();
+      return;
+    }
     PeeledIdx P = peelIdxConst(G->getOperand(1), IdxBits);
+    if (!isIntN(IdxBits, P.ConstOff)) {
+      AbortFlattening();
+      return;
+    }
+    bool MulOv = false;
+    APInt Scaled = APInt(IdxBits, static_cast<uint64_t>(P.ConstOff),
+                         /*isSigned=*/true)
+                       .smul_ov(APInt(IdxBits, Scale), MulOv);
+    bool AddOv = false;
+    APInt NextOff = ConstFlatOff.sadd_ov(Scaled, AddOv);
+    if (MulOv || AddOv) {
+      AbortFlattening();
+      return;
+    }
+    ConstFlatOff = NextOff;
     Plan.PeeledIdxs.push_back(P);
     if (Plan.PhiGepIdx < 0 && P.ConstOff == 0 && P.Base == G->getOperand(1)) {
       if (auto *PN = dyn_cast<PHINode>(P.Base);
@@ -2075,6 +2121,15 @@ void MatrixMadLowerer::planFlattenedGepFolding(
       Plan.SimdGepIdx = static_cast<int>(idx);
     }
   }
+  if (Plan.UseScalarI32Loads && NumADwords > 1) {
+    bool Ov = false;
+    (void)ConstFlatOff.sadd_ov(APInt(IdxBits, NumADwords - 1), Ov);
+    if (Ov) {
+      AbortFlattening();
+      return;
+    }
+  }
+  Plan.ConstFlatOff = ConstFlatOff;
   Plan.FoldSimdIntoPhi = (Plan.PhiGepIdx >= 0 && Plan.SimdGepIdx >= 0 &&
                           Plan.PhiGepIdx != Plan.SimdGepIdx);
   if (Plan.FoldSimdIntoPhi) {
@@ -2198,20 +2253,18 @@ void MatrixMadLowerer::recordPeeledIdxDeadCandidates(Value *OrigIdx,
   }
 }
 
-std::pair<Value *, int64_t> MatrixMadLowerer::buildFlattenedLaneIdx(
+Value *MatrixMadLowerer::buildFlattenedLaneIdx(
     const DirectLoadAnalysis &Analysis, const DirectLoadGepPlan &Plan,
     Value *LaneVal, bool IsC1, IRBuilder<> &LB) {
   const DataLayout &DL = M.getDataLayout();
   DenseMap<Value *, Value *> CloneMap;
   Value *DynFlatIdx = nullptr;
-  int64_t ConstFlatOff = 0;
   for (int idx = static_cast<int>(Plan.GepChain.size()) - 1; idx >= 0; --idx) {
     GetElementPtrInst *G = Plan.GepChain[idx];
     const PeeledIdx &P = Plan.PeeledIdxs[idx];
     uint64_t Scale =
         DL.getTypeAllocSize(G->getSourceElementType()) / Plan.FlatElemSize;
     recordPeeledIdxDeadCandidates(G->getOperand(1), P.Base);
-    ConstFlatOff += P.ConstOff * static_cast<int64_t>(Scale);
     if (Plan.FoldSimdIntoPhi && idx == Plan.SimdGepIdx) {
       continue;
     }
@@ -2231,29 +2284,29 @@ std::pair<Value *, int64_t> MatrixMadLowerer::buildFlattenedLaneIdx(
     Idx = scaleIndexByConstant(LB, Idx, Scale);
     DynFlatIdx = DynFlatIdx ? LB.CreateAdd(DynFlatIdx, Idx) : Idx;
   }
-  return {DynFlatIdx, ConstFlatOff};
+  return DynFlatIdx;
 }
 
-Value *MatrixMadLowerer::buildOffsetIndex(Value *DynIdx, int64_t ConstOff,
-                                          Type *IdxTy, IRBuilder<> &LB) {
+Value *MatrixMadLowerer::buildOffsetIndex(Value *DynIdx, const APInt &ConstOff,
+                                          IRBuilder<> &LB) {
   if (!DynIdx) {
-    return ConstantInt::getSigned(IdxTy, ConstOff);
+    return ConstantInt::get(C, ConstOff);
   }
-  if (ConstOff == 0) {
+  if (ConstOff.isZero()) {
     return DynIdx;
   }
-  return LB.CreateAdd(DynIdx, ConstantInt::getSigned(IdxTy, ConstOff));
+  return LB.CreateAdd(DynIdx, ConstantInt::get(C, ConstOff));
 }
 
 Value *MatrixMadLowerer::emitScalarI32LaneLoad(
     const DirectLoadAnalysis &Analysis, const DirectLoadGepPlan &Plan,
     Value *LaneVal, bool IsC1, Align ScalarAlign, IRBuilder<> &LB) {
-  auto [DynIdx, ConstOff] =
-      buildFlattenedLaneIdx(Analysis, Plan, LaneVal, IsC1, LB);
+  Value *DynIdx = buildFlattenedLaneIdx(Analysis, Plan, LaneVal, IsC1, LB);
   Value *Vec = ConstantAggregateZero::get(Vec4Int32Ty);
+  unsigned IdxBits = Plan.ConstFlatOff.getBitWidth();
   for (unsigned i = 0; i < NumADwords; ++i) {
-    int64_t TotalConst = ConstOff + static_cast<int64_t>(i);
-    Value *WordIdx = buildOffsetIndex(DynIdx, TotalConst, Plan.IdxTy, LB);
+    APInt TotalConst = Plan.ConstFlatOff + APInt(IdxBits, i);
+    Value *WordIdx = buildOffsetIndex(DynIdx, TotalConst, LB);
     Value *WordPtr =
         Plan.AllInBounds
             ? clspv::CreateInBoundsGEP(LB, Int32Ty, Plan.GepBase, WordIdx)
@@ -2267,9 +2320,8 @@ Value *MatrixMadLowerer::emitScalarI32LaneLoad(
 Value *MatrixMadLowerer::emitFlattenedVectorLaneLoad(
     const DirectLoadAnalysis &Analysis, const DirectLoadGepPlan &Plan,
     Value *LaneVal, bool IsC1, Type *LoadVecTy, IRBuilder<> &LB) {
-  auto [DynIdx, ConstOff] =
-      buildFlattenedLaneIdx(Analysis, Plan, LaneVal, IsC1, LB);
-  Value *ElemIdx = buildOffsetIndex(DynIdx, ConstOff, Plan.IdxTy, LB);
+  Value *DynIdx = buildFlattenedLaneIdx(Analysis, Plan, LaneVal, IsC1, LB);
+  Value *ElemIdx = buildOffsetIndex(DynIdx, Plan.ConstFlatOff, LB);
   Value *LanePtr =
       Plan.AllInBounds
           ? clspv::CreateInBoundsGEP(LB, Plan.FlatElemTy, Plan.GepBase, ElemIdx)
@@ -2330,7 +2382,7 @@ MatrixMadLowerer::tryLoadDirectLanePair(Value *AVal, CallInst *AnchorCI) {
   }
 
   unsigned AS = LI->getPointerAddressSpace();
-  if (!LI->isSimple() || LI->isVolatile() ||
+  if (!LI->isSimple() ||
       (AS != AddressSpace::Global && AS != AddressSpace::Constant &&
        AS != AddressSpace::Local) ||
       M.getDataLayout().getTypeStoreSize(LI->getType()) != NumRows * 2) {
