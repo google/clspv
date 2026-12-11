@@ -15,7 +15,6 @@
 #include "LowerIntelSubgroupMatrixPass.h"
 
 #include <algorithm>
-#include <memory>
 #include <optional>
 #include <tuple>
 
@@ -23,20 +22,19 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
-#include "llvm/Analysis/PostDominators.h"
 #include "llvm/IR/CFG.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Instructions.h"
-#include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Module.h"
-#include "llvm/IR/Operator.h"
 #include "llvm/Support/MathExtras.h"
 
 #include "Builtins.h"
 #include "BuiltinsEnum.h"
 #include "Constants.h"
+#include "CrossLaneLoadRaceFreedomAnalysis.h"
+#include "SubgroupUniformityAnalysis.h"
 #include "Types.h"
 #include "clspv/AddressSpace.h"
 #include "clspv/Option.h"
@@ -91,17 +89,6 @@ Value *scaleIndexByConstant(IRBuilder<> &B, Value *Idx, uint64_t Scale) {
     return B.CreateShl(Idx, ConstantInt::get(Ty, Log2_64(Scale)));
   }
   return B.CreateMul(Idx, ConstantInt::get(Ty, Scale));
-}
-
-bool isTerminatorSubgroupUniform(Instruction *Term,
-                                 function_ref<bool(Value *)> IsUniform) {
-  if (auto *BI = dyn_cast<CondBrInst>(Term)) {
-    return IsUniform(BI->getCondition());
-  }
-  if (auto *SI = dyn_cast<SwitchInst>(Term)) {
-    return IsUniform(SI->getCondition());
-  }
-  return isa<UncondBrInst>(Term);
 }
 
 template <typename InstT>
@@ -170,784 +157,11 @@ peelConstantOffsetGEPs(Value *BasePtr, const DataLayout &DL, unsigned IdxBits,
 }
 
 // ============================================================================
-// Subgroup Uniformity Analysis
-// ============================================================================
-
-bool isUniformSpirvGlobal(StringRef Name) {
-  return Name == "__spirv_WorkgroupSize" || Name == "__spirv_NumWorkgroups" ||
-         Name == "__spirv_WorkgroupId" || Name == "__spirv_WorkDim" ||
-         Name == "__spirv_GlobalOffset" || Name == "__spirv_SubgroupMaxSize";
-}
-
-bool isUniformGlobalVar(const GlobalVariable *GV) {
-  StringRef Name = GV->getName();
-  unsigned AS = GV->getAddressSpace();
-  if (Name == "__spirv_LocalInvocationId" ||
-      Name == "__spirv_GlobalInvocationId" ||
-      Name == "__spirv_LocalInvocationIndex") {
-    return false;
-  }
-  if (AS == AddressSpace::Private || AS == AddressSpace::Generic) {
-    return false;
-  }
-  if (AS == AddressSpace::ModuleScopePrivate || AS == AddressSpace::Input) {
-    return isUniformSpirvGlobal(Name);
-  }
-  return true;
-}
-
-struct UniformInvocationIdDims {
-  bool Dim[3] = {false, false, false};
-
-  bool isDimUniform(uint64_t D) const { return D < 3 && Dim[D]; }
-  bool any() const { return Dim[0] || Dim[1] || Dim[2]; }
-};
-
-bool kernelUsesImageOrSampler(const Function *F) {
-  for (const Argument &Arg : F->args()) {
-    if (clspv::IsImageType(Arg.getType()) ||
-        clspv::IsSamplerType(Arg.getType())) {
-      return true;
-    }
-  }
-  for (const BasicBlock &BB : *F) {
-    for (const Instruction &I : BB) {
-      if (clspv::IsImageType(I.getType()) ||
-          clspv::IsSamplerType(I.getType())) {
-        return true;
-      }
-      for (const Value *Op : I.operands()) {
-        if (clspv::IsImageType(Op->getType()) ||
-            clspv::IsSamplerType(Op->getType())) {
-          return true;
-        }
-      }
-    }
-  }
-  return false;
-}
-
-UniformInvocationIdDims getUniformInvocationIdDims(const Function *F,
-                                                   bool UsePacked32Layout) {
-  UniformInvocationIdDims Dims;
-  if (!F || F->getCallingConv() != CallingConv::SPIR_KERNEL ||
-      clspv::Option::NonUniformNDRangeSupported()) {
-    return Dims;
-  }
-  const MDNode *MD = F->getMetadata("reqd_work_group_size");
-  if (!MD || MD->getNumOperands() < 3) {
-    return Dims;
-  }
-  uint64_t Sizes[3] = {0, 0, 0};
-  for (unsigned d = 0; d < 3; ++d) {
-    auto *CI = mdconst::dyn_extract<ConstantInt>(MD->getOperand(d));
-    if (!CI || CI->isZero()) {
-      return Dims;
-    }
-    Sizes[d] = CI->getZExtValue();
-  }
-  // In uniform workgroups, any dimension fixed to size 1 has local_id(d) == 0
-  // across the entire workgroup regardless of subgroup walk order.
-  for (unsigned d = 0; d < 3; ++d) {
-    if (Sizes[d] == 1) {
-      Dims.Dim[d] = true;
-    }
-  }
-  // Under packed32-row-ac-col-b, implementations with linear X-major subgroup
-  // assignment keep Y and Z uniform when X is a multiple of 16 and no images
-  // or samplers trigger a 2D walk order.
-  if (UsePacked32Layout && (Sizes[0] % 16) == 0 &&
-      !kernelUsesImageOrSampler(F)) {
-    Dims.Dim[1] = true;
-    Dims.Dim[2] = true;
-  }
-  return Dims;
-}
-
-bool isPureValueOpenCLBuiltin(Builtins::BuiltinType BT, const CallInst *CI) {
-  // Note: Clang marks OpenCL C calls convergent by default, so we classify
-  // purity by builtin category (all builtins in these categories with no
-  // pointer arguments are lane-independent value operations).
-  bool InPureCategory =
-      (BT > Builtins::kType_Integer_Start &&
-       BT < Builtins::kType_Integer_End) ||
-      (BT > Builtins::kType_Common_Start && BT < Builtins::kType_Common_End) ||
-      (BT > Builtins::kType_Convert_Start &&
-       BT < Builtins::kType_Convert_End) ||
-      (BT > Builtins::kType_Geometric_Start &&
-       BT < Builtins::kType_Geometric_End) ||
-      (BT > Builtins::kType_Math_Start && BT < Builtins::kType_Math_End) ||
-      (BT > Builtins::kType_Relational_Start &&
-       BT < Builtins::kType_Relational_End);
-  if (!InPureCategory) {
-    return false;
-  }
-  for (const Value *Arg : CI->args()) {
-    if (Arg->getType()->isPointerTy()) {
-      return false;
-    }
-  }
-  return true;
-}
-
-bool isUniformLocalOrGlobalIdCall(const CallInst *CI,
-                                  const UniformInvocationIdDims &UniformDims) {
-  if (!UniformDims.any() || CI->arg_size() < 1) {
-    return false;
-  }
-  auto *Dim = dyn_cast<ConstantInt>(CI->getArgOperand(0));
-  return Dim && Dim->getBitWidth() <= 64 &&
-         UniformDims.isDimUniform(Dim->getZExtValue());
-}
-
-bool isUniformInvocationIdLoad(const LoadInst *LI, const Module &M,
-                               const UniformInvocationIdDims &UniformDims) {
-  if (!UniformDims.any()) {
-    return false;
-  }
-  auto *GEP = dyn_cast<GEPOperator>(LI->getPointerOperand());
-  if (!GEP) {
-    return false;
-  }
-  auto *GV = dyn_cast<GlobalVariable>(GEP->getPointerOperand());
-  if (!GV) {
-    return false;
-  }
-  StringRef Name = GV->getName();
-  if (Name != "__spirv_LocalInvocationId" &&
-      Name != "__spirv_GlobalInvocationId") {
-    return false;
-  }
-  const DataLayout &DL = M.getDataLayout();
-  APInt OffsetBytes(DL.getIndexTypeSizeInBits(GEP->getType()), 0);
-  if (!GEP->accumulateConstantOffset(DL, OffsetBytes)) {
-    return false;
-  }
-  int64_t Off = OffsetBytes.getSExtValue();
-  if (Off == 0) {
-    return UniformDims.isDimUniform(0);
-  }
-  if (Off == 4) {
-    return UniformDims.isDimUniform(1);
-  }
-  if (Off == 8) {
-    return UniformDims.isDimUniform(2);
-  }
-  return false;
-}
-
-std::optional<bool>
-isUniformInvocationIdExtract(const ExtractElementInst *EEI,
-                             const UniformInvocationIdDims &UniformDims) {
-  auto *LI = dyn_cast<LoadInst>(EEI->getVectorOperand());
-  if (!LI) {
-    return std::nullopt;
-  }
-  auto *GV = dyn_cast<GlobalVariable>(LI->getPointerOperand());
-  if (!GV) {
-    return std::nullopt;
-  }
-  StringRef Name = GV->getName();
-  if (Name != "__spirv_LocalInvocationId" &&
-      Name != "__spirv_GlobalInvocationId") {
-    return std::nullopt;
-  }
-  auto *Idx = dyn_cast<ConstantInt>(EEI->getIndexOperand());
-  return Idx && Idx->getBitWidth() <= 64 &&
-         UniformDims.isDimUniform(Idx->getZExtValue());
-}
-
-// Walks backwards from Seeds until reaching RootBB or StopBB and verifies that
-// every non-reconverged branch/switch terminator along the path has a
-// subgroup-uniform condition.
-bool isRegionControlFlowUniform(BasicBlock *RootBB, BasicBlock *StopBB,
-                                BasicBlock *PostDomTarget,
-                                ArrayRef<BasicBlock *> Seeds,
-                                bool RequireDomByRoot, bool AlwaysCheckSeedTerm,
-                                DominatorTree &DT, PostDominatorTree &PDT,
-                                function_ref<bool(Value *)> IsUniform) {
-  SmallVector<BasicBlock *, 8> Worklist;
-  SmallPtrSet<BasicBlock *, 16> Visited;
-  SmallPtrSet<BasicBlock *, 8> SeedSet;
-  for (BasicBlock *Seed : Seeds) {
-    if (DT.isReachableFromEntry(Seed) && Visited.insert(Seed).second) {
-      Worklist.push_back(Seed);
-      SeedSet.insert(Seed);
-    }
-  }
-  for (size_t w = 0; w < Worklist.size(); ++w) {
-    if (Visited.size() > 32) {
-      return false;
-    }
-    BasicBlock *Cur = Worklist[w];
-    if (RequireDomByRoot && !DT.dominates(RootBB, Cur)) {
-      return false;
-    }
-    bool CheckTerm =
-        (AlwaysCheckSeedTerm && SeedSet.count(Cur)) ||
-        (!AlwaysCheckSeedTerm && (Cur == RootBB || Cur == StopBB)) ||
-        !PDT.dominates(PostDomTarget, Cur);
-    if (CheckTerm &&
-        !isTerminatorSubgroupUniform(Cur->getTerminator(), IsUniform)) {
-      return false;
-    }
-    if (Cur == RootBB || Cur == StopBB) {
-      continue;
-    }
-    for (BasicBlock *Pred : predecessors(Cur)) {
-      if (DT.isReachableFromEntry(Pred) && Visited.insert(Pred).second) {
-        Worklist.push_back(Pred);
-      }
-    }
-  }
-  return true;
-}
-
-bool checkPhiControlFlowUniform(PHINode *PN, DominatorTree &DT,
-                                PostDominatorTree &PDT,
-                                function_ref<bool(Value *)> IsUniform) {
-  BasicBlock *BB = PN->getParent();
-  if (!DT.isReachableFromEntry(BB)) {
-    return false;
-  }
-  DomTreeNode *Node = DT.getNode(BB);
-  if (!Node || !Node->getIDom()) {
-    return false;
-  }
-  BasicBlock *IDomBB = Node->getIDom()->getBlock();
-  SmallPtrSet<BasicBlock *, 8> SeenInBBs;
-  for (unsigned i = 0; i < PN->getNumIncomingValues(); ++i) {
-    BasicBlock *InBB = PN->getIncomingBlock(i);
-    if (!DT.isReachableFromEntry(InBB) || !SeenInBBs.insert(InBB).second) {
-      continue;
-    }
-    if (!isRegionControlFlowUniform(IDomBB, BB, InBB, {InBB},
-                                    /*RequireDomByRoot=*/false,
-                                    /*AlwaysCheckSeedTerm=*/true, DT, PDT,
-                                    IsUniform)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-bool isControlFlowSubgroupUniform(BasicBlock *FromBB, BasicBlock *ToBB,
-                                  DominatorTree &DT, PostDominatorTree &PDT,
-                                  function_ref<bool(Value *)> IsUniform) {
-  if (FromBB == ToBB) {
-    return true;
-  }
-  if (!DT.isReachableFromEntry(ToBB) || !DT.dominates(FromBB, ToBB)) {
-    return false;
-  }
-  SmallVector<BasicBlock *, 8> Preds(predecessors(ToBB));
-  return isRegionControlFlowUniform(FromBB, ToBB, ToBB, Preds,
-                                    /*RequireDomByRoot=*/true,
-                                    /*AlwaysCheckSeedTerm=*/false, DT, PDT,
-                                    IsUniform);
-}
-
-bool isUniformSubgroupBuiltin(Builtins::BuiltinType BT) {
-  switch (BT) {
-  case Builtins::kGetGroupId:
-  case Builtins::kGetNumGroups:
-  case Builtins::kGetLocalSize:
-  case Builtins::kGetGlobalSize:
-  case Builtins::kGetGlobalOffset:
-  case Builtins::kGetEnqueuedLocalSize:
-  case Builtins::kGetEnqueuedNumSubGroups:
-  case Builtins::kGetWorkDim:
-  case Builtins::kGetSubGroupId:
-  case Builtins::kGetNumSubGroups:
-  case Builtins::kGetSubGroupSize:
-  case Builtins::kGetMaxSubGroupSize:
-    return true;
-  default:
-    return false;
-  }
-}
-
-bool isUniformLoadAddressSpace(unsigned AS) {
-  return AS == AddressSpace::Global || AS == AddressSpace::Constant ||
-         AS == AddressSpace::Local || AS == AddressSpace::Uniform ||
-         AS == AddressSpace::PushConstant ||
-         AS == AddressSpace::StorageBuffer ||
-         AS == AddressSpace::ModuleScopePrivate || AS == AddressSpace::Input;
-}
-
-// Conservative subgroup-uniformity checker for loop and branch conditions.
-struct SubgroupUniformChecker {
-  const Module &M;
-  UniformInvocationIdDims UniformDims;
-  DominatorTree &DT;
-  PostDominatorTree &PDT;
-  DenseMap<Value *, int> Memo = {};
-  unsigned Budget = 128;
-
-  bool record(Value *V, bool Uniform);
-  bool checkAllOperands(User *U);
-  bool checkCall(CallInst *CI);
-  bool checkExtractElement(ExtractElementInst *EEI);
-  bool checkLoad(LoadInst *LI);
-  bool checkPhi(PHINode *PN);
-  bool check(Value *V);
-};
-
-bool SubgroupUniformChecker::record(Value *V, bool Uniform) {
-  Memo[V] = Uniform ? 1 : -1;
-  return Uniform;
-}
-
-bool SubgroupUniformChecker::checkAllOperands(User *U) {
-  Memo[U] = 0;
-  for (Value *Op : U->operands()) {
-    if (!check(Op)) {
-      return record(U, false);
-    }
-  }
-  return record(U, true);
-}
-
-bool SubgroupUniformChecker::checkCall(CallInst *CI) {
-  Function *Callee = CI->getCalledFunction();
-  if (!Callee) {
-    return record(CI, false);
-  }
-  auto BT = Builtins::Lookup(Callee).getType();
-  if (BT == Builtins::kGetLocalId || BT == Builtins::kGetGlobalId) {
-    return record(CI, isUniformLocalOrGlobalIdCall(CI, UniformDims));
-  }
-  bool Allowed = isUniformSubgroupBuiltin(BT) ||
-                 isPureValueOpenCLBuiltin(BT, CI) ||
-                 (isa<IntrinsicInst>(CI) && CI->doesNotAccessMemory() &&
-                  !CI->isConvergent());
-  if (!Allowed) {
-    return record(CI, false);
-  }
-  Memo[CI] = 0;
-  for (Value *Arg : CI->args()) {
-    if (!check(Arg)) {
-      return record(CI, false);
-    }
-  }
-  return record(CI, true);
-}
-
-bool SubgroupUniformChecker::checkExtractElement(ExtractElementInst *EEI) {
-  if (auto IdUniform = isUniformInvocationIdExtract(EEI, UniformDims)) {
-    return record(EEI, *IdUniform);
-  }
-  Memo[EEI] = 0;
-  return record(EEI, check(EEI->getVectorOperand()) &&
-                         check(EEI->getIndexOperand()));
-}
-
-bool SubgroupUniformChecker::checkLoad(LoadInst *LI) {
-  if (!LI->isSimple()) {
-    return record(LI, false);
-  }
-  if (isUniformInvocationIdLoad(LI, M, UniformDims)) {
-    return record(LI, true);
-  }
-  if (!isUniformLoadAddressSpace(LI->getPointerAddressSpace())) {
-    return record(LI, false);
-  }
-  Memo[LI] = 0;
-  return record(LI, check(LI->getPointerOperand()));
-}
-
-bool SubgroupUniformChecker::checkPhi(PHINode *PN) {
-  Memo[PN] = 0;
-  for (unsigned i = 0; i < PN->getNumIncomingValues(); ++i) {
-    if (!check(PN->getIncomingValue(i))) {
-      return record(PN, false);
-    }
-  }
-  bool Uniform = checkPhiControlFlowUniform(
-      PN, DT, PDT, [&](Value *Cond) { return check(Cond); });
-  return record(PN, Uniform);
-}
-
-bool SubgroupUniformChecker::check(Value *V) {
-  if (auto It = Memo.find(V); It != Memo.end()) {
-    return It->second >= 0;
-  }
-  if (Budget == 0) {
-    return false;
-  }
-  --Budget;
-
-  if (auto *GV = dyn_cast<GlobalVariable>(V)) {
-    return record(V, isUniformGlobalVar(GV));
-  }
-  if (isa<ConstantData>(V) || isa<Function>(V)) {
-    return record(V, true);
-  }
-  if (auto *CE = dyn_cast<ConstantExpr>(V)) {
-    return checkAllOperands(CE);
-  }
-  if (auto *Arg = dyn_cast<Argument>(V)) {
-    bool Uniform = Arg->getParent() && Arg->getParent()->getCallingConv() ==
-                                           CallingConv::SPIR_KERNEL;
-    return record(V, Uniform);
-  }
-  if (auto *CI = dyn_cast<CallInst>(V)) {
-    return checkCall(CI);
-  }
-  if (auto *EEI = dyn_cast<ExtractElementInst>(V)) {
-    return checkExtractElement(EEI);
-  }
-  if (auto *LI = dyn_cast<LoadInst>(V)) {
-    return checkLoad(LI);
-  }
-  if (auto *PN = dyn_cast<PHINode>(V)) {
-    return checkPhi(PN);
-  }
-  if (isa<BinaryOperator>(V) || isa<CastInst>(V) || isa<GetElementPtrInst>(V) ||
-      isa<SelectInst>(V) || isa<FreezeInst>(V) || isa<ExtractValueInst>(V) ||
-      isa<CmpInst>(V)) {
-    return checkAllOperands(cast<Instruction>(V));
-  }
-  return record(V, false);
-}
-
-bool isSubgroupUniform(Value *Root, Function *CallerFn, DominatorTree &DT,
-                       PostDominatorTree &PDT, bool UsePacked32Layout) {
-  SubgroupUniformChecker Checker{
-      *CallerFn->getParent(),
-      getUniformInvocationIdDims(CallerFn, UsePacked32Layout), DT, PDT};
-  return Checker.check(Root);
-}
-
-// ============================================================================
-// Memory Race-Freedom Analysis for Cross-Lane Loads
-// ============================================================================
-
-std::optional<uint32_t> evalConstU32(Value *V, unsigned Depth = 0) {
-  if (Depth > 12) {
-    return std::nullopt;
-  }
-  if (auto *CI = dyn_cast<ConstantInt>(V)) {
-    return static_cast<uint32_t>(CI->getZExtValue());
-  }
-  if (auto *BO = dyn_cast<BinaryOperator>(V)) {
-    auto L = evalConstU32(BO->getOperand(0), Depth + 1);
-    auto R = evalConstU32(BO->getOperand(1), Depth + 1);
-    if (!L || !R) {
-      return std::nullopt;
-    }
-    switch (BO->getOpcode()) {
-    case Instruction::And:
-      return *L & *R;
-    case Instruction::Or:
-      return *L | *R;
-    case Instruction::Xor:
-      return *L ^ *R;
-    case Instruction::Shl:
-      return (*R < 32) ? (*L << *R) : 0u;
-    case Instruction::LShr:
-      return (*R < 32) ? (*L >> *R) : 0u;
-    case Instruction::Add:
-      return *L + *R;
-    case Instruction::Sub:
-      return *L - *R;
-    default:
-      return std::nullopt;
-    }
-  }
-  if (auto *SI = dyn_cast<SelectInst>(V)) {
-    auto Cond = evalConstU32(SI->getCondition(), Depth + 1);
-    if (!Cond) {
-      return std::nullopt;
-    }
-    return evalConstU32(*Cond ? SI->getTrueValue() : SI->getFalseValue(),
-                        Depth + 1);
-  }
-  if (auto *IC = dyn_cast<ICmpInst>(V)) {
-    auto L = evalConstU32(IC->getOperand(0), Depth + 1);
-    auto R = evalConstU32(IC->getOperand(1), Depth + 1);
-    if (!L || !R) {
-      return std::nullopt;
-    }
-    switch (IC->getPredicate()) {
-    case ICmpInst::ICMP_EQ:
-      return (*L == *R) ? 1u : 0u;
-    case ICmpInst::ICMP_NE:
-      return (*L != *R) ? 1u : 0u;
-    default:
-      return std::nullopt;
-    }
-  }
-  return std::nullopt;
-}
-
-bool isBarrierFencingAS(const Instruction *I, unsigned AS) {
-  auto *CI = dyn_cast<CallInst>(I);
-  if (!CI || !CI->getCalledFunction()) {
-    return false;
-  }
-  Function *Callee = CI->getCalledFunction();
-  auto BT = Builtins::Lookup(Callee).getType();
-  if (BT == Builtins::kBarrier || BT == Builtins::kWorkGroupBarrier ||
-      BT == Builtins::kSubGroupBarrier) {
-    if (CI->arg_size() < 1) {
-      return false;
-    }
-    auto Flags = evalConstU32(CI->getArgOperand(0));
-    if (!Flags) {
-      return false;
-    }
-    if (AS == AddressSpace::Local) {
-      return (*Flags & 1u) != 0; // CLK_LOCAL_MEM_FENCE
-    }
-    if (AS == AddressSpace::Global) {
-      return (*Flags & 2u) != 0; // CLK_GLOBAL_MEM_FENCE
-    }
-    return false;
-  }
-  // Under OpenCL 2.0, ReplaceOpenCLBuiltinPass runs before this pass and
-  // lowers barrier() to Builtins::kSpirvOp with opcode spv::OpControlBarrier
-  // (operands: Opcode, ExecutionScope, MemoryScope, MemorySemantics).
-  if (BT == Builtins::kSpirvOp && CI->arg_size() >= 4) {
-    auto Opcode = evalConstU32(CI->getArgOperand(0));
-    if (!Opcode || *Opcode != spv::OpControlBarrier) {
-      return false;
-    }
-    auto ExecScope = evalConstU32(CI->getArgOperand(1));
-    auto MemScope = evalConstU32(CI->getArgOperand(2));
-    auto Sem = evalConstU32(CI->getArgOperand(3));
-    auto IsAtLeastSubgroupMemScope = [](uint32_t S) {
-      return S <= spv::ScopeSubgroup || S == spv::ScopeQueueFamily;
-    };
-    if (!ExecScope || !MemScope || !Sem || *ExecScope > spv::ScopeSubgroup ||
-        !IsAtLeastSubgroupMemScope(*MemScope)) {
-      return false;
-    }
-    const uint32_t AcqRel = spv::MemorySemanticsAcquireReleaseMask;
-    if ((*Sem & AcqRel) != AcqRel &&
-        ((*Sem & spv::MemorySemanticsAcquireMask) == 0 ||
-         (*Sem & spv::MemorySemanticsReleaseMask) == 0)) {
-      return false;
-    }
-    if (AS == AddressSpace::Local) {
-      return (*Sem & spv::MemorySemanticsWorkgroupMemoryMask) != 0;
-    }
-    if (AS == AddressSpace::Global) {
-      return (*Sem & spv::MemorySemanticsUniformMemoryMask) != 0;
-    }
-  }
-  return false;
-}
-
-const Value *getUnderlyingBaseObj(const Value *Ptr) {
-  for (unsigned Step = 0; Step < 32; ++Step) {
-    if (auto *GEP = dyn_cast<GEPOperator>(Ptr)) {
-      Ptr = GEP->getPointerOperand();
-    } else if (auto *BC = dyn_cast<BitCastOperator>(Ptr)) {
-      Ptr = BC->getOperand(0);
-    } else if (auto *ASC = dyn_cast<AddrSpaceCastOperator>(Ptr)) {
-      Ptr = ASC->getOperand(0);
-    } else {
-      break;
-    }
-  }
-  return Ptr;
-}
-
-enum class GlobalArgAliasMode {
-  Conservative,
-  RequireNoAlias,
-  AssumeNonAliasing,
-};
-
-bool instMayWriteAS(const Instruction *I, unsigned AS, const Value *LoadBaseObj,
-                    GlobalArgAliasMode AliasMode) {
-  if (!I->mayWriteToMemory() || isBarrierFencingAS(I, AS)) {
-    return false;
-  }
-  if (auto *SI = dyn_cast<StoreInst>(I)) {
-    unsigned StoreAS = SI->getPointerAddressSpace();
-    if (StoreAS != AS && StoreAS != AddressSpace::Generic) {
-      return false;
-    }
-    if (AliasMode != GlobalArgAliasMode::Conservative &&
-        AS == AddressSpace::Global && StoreAS == AddressSpace::Global &&
-        isa<Argument>(LoadBaseObj)) {
-      const Value *StoreObj = getUnderlyingBaseObj(SI->getPointerOperand());
-      if (const auto *StoreArg = dyn_cast<Argument>(StoreObj);
-          StoreArg && StoreArg != LoadBaseObj) {
-        if (AliasMode == GlobalArgAliasMode::AssumeNonAliasing ||
-            cast<Argument>(LoadBaseObj)->hasNoAliasAttr() ||
-            StoreArg->hasNoAliasAttr()) {
-          return false;
-        }
-      }
-    }
-    return true;
-  }
-  if (auto *AR = dyn_cast<AtomicRMWInst>(I)) {
-    unsigned PtrAS = AR->getPointerAddressSpace();
-    return PtrAS == AS || PtrAS == AddressSpace::Generic;
-  }
-  if (auto *AC = dyn_cast<AtomicCmpXchgInst>(I)) {
-    unsigned PtrAS = AC->getPointerAddressSpace();
-    return PtrAS == AS || PtrAS == AddressSpace::Generic;
-  }
-  if (auto *CI = dyn_cast<CallInst>(I)) {
-    if (CI->onlyAccessesInaccessibleMemory()) {
-      return false;
-    }
-    if (Function *Callee = CI->getCalledFunction()) {
-      auto BT = Builtins::Lookup(Callee).getType();
-      if (isUniformSubgroupBuiltin(BT) || isPureValueOpenCLBuiltin(BT, CI) ||
-          BT == Builtins::kGetLocalId || BT == Builtins::kGetGlobalId ||
-          BT == Builtins::kGetLocalLinearId ||
-          BT == Builtins::kGetGlobalLinearId ||
-          BT == Builtins::kIntelSubGroupBlockRead ||
-          BT == Builtins::kIntelSubGroupF16F16MatrixMadK16 ||
-          BT == Builtins::kIntelSubGroupI8I8MatrixMadK32 ||
-          BT == Builtins::kIntelSubGroupI8U8MatrixMadK32 ||
-          BT == Builtins::kIntelSubGroupU8I8MatrixMadK32 ||
-          BT == Builtins::kIntelSubGroupU8U8MatrixMadK32 ||
-          BT == Builtins::kGetSubGroupLocalId ||
-          BT == Builtins::kSubGroupShuffle ||
-          BT == Builtins::kSubGroupShuffleXor) {
-        return false;
-      }
-    }
-    return true;
-  }
-  return true;
-}
-
-enum class BarrierScanResult { Clean, Barrier, MayWrite };
-
-BarrierScanResult
-scanInstructionForWriteOrBarrier(const Instruction *I, unsigned AS,
-                                 const Value *LoadBaseObj,
-                                 GlobalArgAliasMode AliasMode) {
-  if (isBarrierFencingAS(I, AS)) {
-    return BarrierScanResult::Barrier;
-  }
-  if (instMayWriteAS(I, AS, LoadBaseObj, AliasMode)) {
-    return BarrierScanResult::MayWrite;
-  }
-  return BarrierScanResult::Clean;
-}
-
-BarrierScanResult scanBlockForWriteOrBarrier(BasicBlock *BB, unsigned AS,
-                                             const Value *LoadBaseObj,
-                                             bool Forward,
-                                             GlobalArgAliasMode AliasMode) {
-  if (Forward) {
-    for (const Instruction &Inst : *BB) {
-      auto Res =
-          scanInstructionForWriteOrBarrier(&Inst, AS, LoadBaseObj, AliasMode);
-      if (Res != BarrierScanResult::Clean) {
-        return Res;
-      }
-    }
-    return BarrierScanResult::Clean;
-  }
-  for (auto It = BB->rbegin(); It != BB->rend(); ++It) {
-    auto Res =
-        scanInstructionForWriteOrBarrier(&*It, AS, LoadBaseObj, AliasMode);
-    if (Res != BarrierScanResult::Clean) {
-      return Res;
-    }
-  }
-  return BarrierScanResult::Clean;
-}
-
-void enqueueCFGNeighbors(BasicBlock *BB, bool Forward,
-                         SmallPtrSetImpl<BasicBlock *> &Visited,
-                         SmallVectorImpl<BasicBlock *> &Worklist) {
-  if (Forward) {
-    for (BasicBlock *Succ : successors(BB)) {
-      if (Visited.insert(Succ).second) {
-        Worklist.push_back(Succ);
-      }
-    }
-    return;
-  }
-  for (BasicBlock *Pred : predecessors(BB)) {
-    if (Visited.insert(Pred).second) {
-      Worklist.push_back(Pred);
-    }
-  }
-}
-
-bool hasNoUnsynchronizedWritesInCFG(LoadInst *LI, unsigned AS,
-                                    const Value *LoadBaseObj, bool Forward,
-                                    GlobalArgAliasMode AliasMode) {
-  for (const Instruction *Cur = Forward ? LI->getNextNode() : LI->getPrevNode();
-       Cur; Cur = Forward ? Cur->getNextNode() : Cur->getPrevNode()) {
-    auto Res =
-        scanInstructionForWriteOrBarrier(Cur, AS, LoadBaseObj, AliasMode);
-    if (Res == BarrierScanResult::Barrier) {
-      return true;
-    }
-    if (Res == BarrierScanResult::MayWrite) {
-      return false;
-    }
-  }
-
-  SmallVector<BasicBlock *, 16> Worklist;
-  SmallPtrSet<BasicBlock *, 32> Visited;
-  enqueueCFGNeighbors(LI->getParent(), Forward, Visited, Worklist);
-  for (size_t i = 0; i < Worklist.size(); ++i) {
-    if (Visited.size() > 64) {
-      return false;
-    }
-    BasicBlock *BB = Worklist[i];
-    auto Res =
-        scanBlockForWriteOrBarrier(BB, AS, LoadBaseObj, Forward, AliasMode);
-    if (Res == BarrierScanResult::MayWrite) {
-      return false;
-    }
-    if (Res == BarrierScanResult::Clean) {
-      enqueueCFGNeighbors(BB, Forward, Visited, Worklist);
-    }
-  }
-  return true;
-}
-
-bool isMemoryRaceFreeForCrossLaneLoad(LoadInst *LI, bool UsePacked32Layout) {
-  unsigned AS = LI->getPointerAddressSpace();
-  if (AS == AddressSpace::Constant) {
-    return true;
-  }
-  if (AS != AddressSpace::Local && AS != AddressSpace::Global) {
-    return false;
-  }
-  const Value *LoadBaseObj = getUnderlyingBaseObj(LI->getPointerOperand());
-  if (auto *GV = dyn_cast<GlobalVariable>(LoadBaseObj);
-      GV && GV->isConstant()) {
-    return true;
-  }
-  // The CFG walks below are intra-procedural: writes in callers before the
-  // call or after the return are not visible, so only trust them in kernels.
-  if (LI->getFunction()->getCallingConv() != CallingConv::SPIR_KERNEL) {
-    return false;
-  }
-  // Backward CFG walk (RAW check) followed by forward CFG walk (WAR check).
-  // Portable layout requires restrict (noalias) to treat distinct __global
-  // kernel arguments as non-aliasing; packed32-row-ac-col-b allows distinct
-  // __global arguments to skip WAR conflicts so non-restrict GEMM kernels
-  // retain shuffle-free direct folding.
-  GlobalArgAliasMode ForwardAliasMode =
-      UsePacked32Layout ? GlobalArgAliasMode::AssumeNonAliasing
-                        : GlobalArgAliasMode::RequireNoAlias;
-  return hasNoUnsynchronizedWritesInCFG(LI, AS, LoadBaseObj, /*Forward=*/false,
-                                        GlobalArgAliasMode::Conservative) &&
-         hasNoUnsynchronizedWritesInCFG(LI, AS, LoadBaseObj, /*Forward=*/true,
-                                        ForwardAliasMode);
-}
-
-// ============================================================================
 // Loop Pointer PHI Lowering
 // ============================================================================
 
+// Peels single-integer-index GEPs from InV to reach the underlying base value
+// (or incoming PHI), recording the first non-i8 source element type in ElemTy.
 Value *peelSingleIntIndexGEPsForElemType(Value *InV, Type *&ElemTy) {
   while (auto *IGEP = dyn_cast<GetElementPtrInst>(InV)) {
     if (!isSingleIntIndexGEP(IGEP)) {
@@ -961,6 +175,9 @@ Value *peelSingleIntIndexGEPsForElemType(Value *InV, Type *&ElemTy) {
   return InV;
 }
 
+// Infers the canonical element type for indexing a loop pointer PHI web rooted
+// at StartPhi. Prefers the first non-i8 single-index GEP element type found
+// across the connected PHIs, falling back to an i8 GEP type or HintElemTy.
 Type *inferLoopPtrPhiElemType(PHINode *StartPhi, Type *HintElemTy) {
   Type *ElemTy = nullptr;
   SmallVector<PHINode *, 8> Worklist = {StartPhi};
@@ -990,6 +207,9 @@ Type *inferLoopPtrPhiElemType(PHINode *StartPhi, Type *HintElemTy) {
   return HintElemTy;
 }
 
+// Returns true if IGEP is a single-integer-index GEP whose step can be
+// expressed directly in units of ElemTy (either matching ElemTy or an i8 GEP
+// with a constant byte offset divisible by ElemBytes).
 bool isCompatibleLoopPtrGEP(GetElementPtrInst *IGEP, Type *ElemTy,
                             unsigned IdxBits, int64_t ElemBytes,
                             const DataLayout &DL) {
@@ -1007,13 +227,32 @@ bool isCompatibleLoopPtrGEP(GetElementPtrInst *IGEP, Type *ElemTy,
          OffsetBytes.getSExtValue() % ElemBytes == 0;
 }
 
+// Represents a connected component ("web") of pointer-typed PHINodes and
+// single-index GEPs across one or more loops that all derive from a single
+// dominating base pointer (for example, nested loops stepping `ptr += stride`
+// and merging pointers across loop headers and latches).
+//
+// Replacing the entire web simultaneously converts every pointer PHI into an
+// integer element-index PHI plus a single `gep ElemTy, CommonBasePtr, %idx` at
+// each PHI's block, avoiding pointer PHIs that would force clspv to emit
+// VariablePointers or 64-bit stateless addressing.
 struct LoopPtrPhiWeb {
+  // All pointer-typed PHINodes belonging to this connected web, in discovery
+  // order starting from the seed PHI.
   SmallVector<PHINode *, 8> WebPhis;
+
+  // All compatible single-index GEPs stepping between pointers in the web.
   SmallPtrSet<GetElementPtrInst *, 16> WebGEPs;
+
+  // The unique non-PHI base pointer shared by every entry edge into the web.
   Value *CommonBasePtr = nullptr;
+
+  // True if every GEP recorded in WebGEPs carries the inbounds attribute.
   bool AllInBounds = true;
 };
 
+// Peels compatible single-index GEPs from InV, recording them in Web and
+// returning the remaining pointer value (either another PHI or a base pointer).
 Value *peelCompatibleLoopPtrGEPs(Value *InV, Type *ElemTy, unsigned IdxBits,
                                  int64_t ElemBytes, const DataLayout &DL,
                                  LoopPtrPhiWeb &Web) {
@@ -1028,6 +267,8 @@ Value *peelCompatibleLoopPtrGEPs(Value *InV, Type *ElemTy, unsigned IdxBits,
   return InV;
 }
 
+// Returns true if CommonBasePtr is available at (strictly dominates) every PHI
+// block in WebPhis.
 bool basePtrDominatesWebPhis(Value *CommonBasePtr, ArrayRef<PHINode *> WebPhis,
                              DominatorTree &DT) {
   if (isa<Argument>(CommonBasePtr) || isa<GlobalValue>(CommonBasePtr)) {
@@ -1046,6 +287,9 @@ bool basePtrDominatesWebPhis(Value *CommonBasePtr, ArrayRef<PHINode *> WebPhis,
   return true;
 }
 
+// Discovers the complete LoopPtrPhiWeb reachable backward from StartPhi.
+// Returns std::nullopt if incoming edges disagree on a single dominating base
+// pointer or encounter incompatible pointer operations.
 std::optional<LoopPtrPhiWeb>
 collectLoopPtrPhiWeb(PHINode *StartPhi, Type *ElemTy, unsigned IdxBits,
                      int64_t ElemBytes, const DataLayout &DL,
@@ -1085,6 +329,9 @@ collectLoopPtrPhiWeb(PHINode *StartPhi, Type *ElemTy, unsigned IdxBits,
   return Web;
 }
 
+// Computes the integer element offset (of type IdxTy) corresponding to an
+// incoming pointer value V of a PHI in the web by accumulating the peeled
+// WebGEPs onto either the incoming index PHI or zero (for CommonBasePtr).
 Value *computeLoopPtrPhiOffset(
     Value *V, const SmallPtrSetImpl<GetElementPtrInst *> &WebGEPs,
     const DenseMap<PHINode *, PHINode *> &PhiIdxMap,
@@ -1345,7 +592,7 @@ void lowerBlockReadCall(CallInst *CI, Module &M, Type *Int32Ty, Type *ElemTy,
   CI->eraseFromParent();
 }
 
-bool lowerIntelSubGroupBlockRead(Function &F) {
+bool lowerIntelSubGroupBlockRead(Function &F, FunctionAnalysisManager &FAM) {
   if (F.use_empty() || F.arg_size() != 1 ||
       !F.getArg(0)->getType()->isPointerTy()) {
     return false;
@@ -1374,20 +621,13 @@ bool lowerIntelSubGroupBlockRead(Function &F) {
   GlobalVariable *MaxSgSizeGV =
       (NumRows > 1) ? getOrCreateMaxSubgroupSizeGlobal(M, Int32Ty) : nullptr;
 
-  DenseMap<Function *, std::unique_ptr<DominatorTree>> FuncDTMap;
-  auto GetDomTree = [&](Function *Fn) -> DominatorTree & {
-    auto &DT = FuncDTMap[Fn];
-    if (!DT) {
-      DT = std::make_unique<DominatorTree>(*Fn);
-    }
-    return *DT;
-  };
-
   SmallPtrSet<Instruction *, 8> DeadPtrCandidates;
   for (CallInst *CI : Calls) {
+    DominatorTree &DT =
+        FAM.getResult<DominatorTreeAnalysis>(*CI->getFunction());
     lowerBlockReadCall(CI, M, Int32Ty, ElemTy, RetTy, NumRows,
-                       GetSubGroupLocalIdFn, MaxSgSizeGV,
-                       GetDomTree(CI->getFunction()), DeadPtrCandidates);
+                       GetSubGroupLocalIdFn, MaxSgSizeGV, DT,
+                       DeadPtrCandidates);
   }
   eraseDeadInstructions(DeadPtrCandidates);
   return true;
@@ -1570,7 +810,8 @@ PeeledIdx peelIdxConst(Value *V, unsigned IdxBits) {
 
 class MatrixMadLowerer {
 public:
-  MatrixMadLowerer(Function &F, Builtins::BuiltinType Builtin);
+  MatrixMadLowerer(Function &F, Builtins::BuiltinType Builtin,
+                   FunctionAnalysisManager &FAM);
   bool run();
 
 private:
@@ -1625,9 +866,10 @@ private:
     uint64_t FoldedSimdScale = 0;
   };
 
-  // Dominator / post-dominator caches.
+  // Per-function analysis queries via FunctionAnalysisManager.
   DominatorTree &getDomTree(Function *Fn);
-  PostDominatorTree &getPostDomTree(Function *Fn);
+  const SubgroupUniformityInfo &getUniformityInfo(Function *Fn);
+  const CrossLaneLoadRaceFreedomInfo &getRaceFreedomInfo(Function *Fn);
 
   // Phase 1: Call discovery and short4 pairing.
   bool collectCallsAndCandidatePhis();
@@ -1689,10 +931,12 @@ private:
   // Phase 5: Direct Matrix A load folding and block-read fusion.
   bool isOnlyUsedAsMadA(CallInst *BR) const;
   bool matchHoistableLoopIdxPhi(PHINode *P, DirectLoadAnalysis &Analysis,
-                                DominatorTree &DT, PostDominatorTree &PDT);
+                                DominatorTree &DT,
+                                const SubgroupUniformityInfo &SUI);
   int classifySimdIdPtrExpr(Value *V, DirectLoadAnalysis &Analysis,
-                            DominatorTree &DT, PostDominatorTree &PDT,
-                            unsigned &Nodes, bool &SawSimdId);
+                            DominatorTree &DT,
+                            const SubgroupUniformityInfo &SUI, unsigned &Nodes,
+                            bool &SawSimdId);
   PHINode *getOrCreateHoistedLoopPhi(PHINode *P, uint64_t SimdScale, bool IsC1,
                                      const DirectLoadAnalysis &Analysis);
   Value *cloneSimdIdExprForLane(Value *V, Value *LaneVal, bool IsC1,
@@ -1744,6 +988,7 @@ private:
 
   Function &TargetFn;
   Builtins::BuiltinType Builtin;
+  FunctionAnalysisManager &FAM;
   Module &M;
   LLVMContext &C;
   Type *Int8Ty;
@@ -1783,8 +1028,6 @@ private:
   DenseMap<PHINode *, PHINode *> PairedPhiFirst;
   SmallVector<PHINode *, 8> PairedPhiLoOrder;
 
-  DenseMap<Function *, std::unique_ptr<DominatorTree>> FuncDTMap;
-  DenseMap<Function *, std::unique_ptr<PostDominatorTree>> FuncPDTMap;
   DenseMap<Function *, LaneShuffleInfo> FuncLaneMap;
   DenseMap<Value *, CoopMatAccRef> AccMatMap;
 
@@ -1803,10 +1046,12 @@ private:
   DenseMap<std::pair<Value *, BasicBlock *>, MaterializedMat> StoreMatCache;
 };
 
-MatrixMadLowerer::MatrixMadLowerer(Function &F, Builtins::BuiltinType Builtin)
-    : TargetFn(F), Builtin(Builtin), M(*F.getParent()), C(M.getContext()),
-      Int8Ty(Type::getInt8Ty(C)), Int32Ty(Type::getInt32Ty(C)),
-      FloatTy(Type::getFloatTy(C)), HalfTy(Type::getHalfTy(C)),
+MatrixMadLowerer::MatrixMadLowerer(Function &F, Builtins::BuiltinType Builtin,
+                                   FunctionAnalysisManager &FAM)
+    : TargetFn(F), Builtin(Builtin), FAM(FAM), M(*F.getParent()),
+      C(M.getContext()), Int8Ty(Type::getInt8Ty(C)),
+      Int32Ty(Type::getInt32Ty(C)), FloatTy(Type::getFloatTy(C)),
+      HalfTy(Type::getHalfTy(C)),
       Vec2Int16Ty(FixedVectorType::get(Type::getInt16Ty(C), 2)),
       Vec4Int32Ty(FixedVectorType::get(Int32Ty, 4)),
       CallRetTy(F.getReturnType()),
@@ -1856,19 +1101,17 @@ bool MatrixMadLowerer::run() {
 }
 
 DominatorTree &MatrixMadLowerer::getDomTree(Function *Fn) {
-  auto &DT = FuncDTMap[Fn];
-  if (!DT) {
-    DT = std::make_unique<DominatorTree>(*Fn);
-  }
-  return *DT;
+  return FAM.getResult<DominatorTreeAnalysis>(*Fn);
 }
 
-PostDominatorTree &MatrixMadLowerer::getPostDomTree(Function *Fn) {
-  auto &PDT = FuncPDTMap[Fn];
-  if (!PDT) {
-    PDT = std::make_unique<PostDominatorTree>(*Fn);
-  }
-  return *PDT;
+const SubgroupUniformityInfo &
+MatrixMadLowerer::getUniformityInfo(Function *Fn) {
+  return FAM.getResult<SubgroupUniformityAnalysis>(*Fn);
+}
+
+const CrossLaneLoadRaceFreedomInfo &
+MatrixMadLowerer::getRaceFreedomInfo(Function *Fn) {
+  return FAM.getResult<CrossLaneLoadRaceFreedomAnalysis>(*Fn);
 }
 
 void MatrixMadLowerer::collectFunctionCallsAndPhis(Function &CallerFn) {
@@ -2002,12 +1245,7 @@ void MatrixMadLowerer::filterAndPrunePromotablePhis() {
     if (!PromotablePhis.count(Phi)) {
       continue;
     }
-    Function *CallerFn = Phi->getFunction();
-    DominatorTree &DT = getDomTree(CallerFn);
-    PostDominatorTree &PDT = getPostDomTree(CallerFn);
-    if (!checkPhiControlFlowUniform(Phi, DT, PDT, [&](Value *Cond) {
-          return isSubgroupUniform(Cond, CallerFn, DT, PDT, UsePacked32Layout);
-        })) {
+    if (!getUniformityInfo(Phi->getFunction()).isPhiControlFlowUniform(Phi)) {
       PromotablePhis.erase(Phi);
     }
   }
@@ -2605,10 +1843,9 @@ bool MatrixMadLowerer::isOnlyUsedAsMadA(CallInst *BR) const {
   return true;
 }
 
-bool MatrixMadLowerer::matchHoistableLoopIdxPhi(PHINode *P,
-                                                DirectLoadAnalysis &Analysis,
-                                                DominatorTree &DT,
-                                                PostDominatorTree &PDT) {
+bool MatrixMadLowerer::matchHoistableLoopIdxPhi(
+    PHINode *P, DirectLoadAnalysis &Analysis, DominatorTree &DT,
+    const SubgroupUniformityInfo &SUI) {
   if (Analysis.HoistablePhis.count(P)) {
     return true;
   }
@@ -2620,12 +1857,8 @@ bool MatrixMadLowerer::matchHoistableLoopIdxPhi(PHINode *P,
   if (pred_size(LoopBB) != 2) {
     return false;
   }
-  auto IsUniform = [&](Value *V) {
-    return isSubgroupUniform(V, Analysis.CallerFn, DT, PDT, UsePacked32Layout);
-  };
   if (Analysis.LI->getParent() != LoopBB &&
-      !isControlFlowSubgroupUniform(LoopBB, Analysis.LI->getParent(), DT, PDT,
-                                    IsUniform)) {
+      !SUI.isControlFlowUniform(LoopBB, Analysis.LI->getParent())) {
     return false;
   }
 
@@ -2641,8 +1874,8 @@ bool MatrixMadLowerer::matchHoistableLoopIdxPhi(PHINode *P,
   BasicBlock *PreheaderBB = P->getIncomingBlock(PreIdx);
   BasicBlock *LatchBB = P->getIncomingBlock(LatchIdx);
   if (!DT.isReachableFromEntry(PreheaderBB) ||
-      !isTerminatorSubgroupUniform(PreheaderBB->getTerminator(), IsUniform) ||
-      !checkPhiControlFlowUniform(P, DT, PDT, IsUniform)) {
+      !SUI.isTerminatorUniform(PreheaderBB->getTerminator()) ||
+      !SUI.isPhiControlFlowUniform(P)) {
     return false;
   }
 
@@ -2653,17 +1886,19 @@ bool MatrixMadLowerer::matchHoistableLoopIdxPhi(PHINode *P,
   Value *StepVal = nullptr;
   bool PhiOnLHS = true;
   if (StepBO->getOpcode() == Instruction::Add) {
-    if (StepBO->getOperand(0) == P && IsUniform(StepBO->getOperand(1))) {
+    if (StepBO->getOperand(0) == P && SUI.isUniform(StepBO->getOperand(1))) {
       StepVal = StepBO->getOperand(1);
       PhiOnLHS = true;
-    } else if (StepBO->getOperand(1) == P && IsUniform(StepBO->getOperand(0))) {
+    } else if (StepBO->getOperand(1) == P &&
+               SUI.isUniform(StepBO->getOperand(0))) {
       StepVal = StepBO->getOperand(0);
       PhiOnLHS = false;
     } else {
       return false;
     }
   } else if (StepBO->getOpcode() == Instruction::Sub &&
-             StepBO->getOperand(0) == P && IsUniform(StepBO->getOperand(1))) {
+             StepBO->getOperand(0) == P &&
+             SUI.isUniform(StepBO->getOperand(1))) {
     StepVal = StepBO->getOperand(1);
     PhiOnLHS = true;
   } else {
@@ -2679,7 +1914,7 @@ bool MatrixMadLowerer::matchHoistableLoopIdxPhi(PHINode *P,
 int MatrixMadLowerer::classifySimdIdPtrExpr(Value *V,
                                             DirectLoadAnalysis &Analysis,
                                             DominatorTree &DT,
-                                            PostDominatorTree &PDT,
+                                            const SubgroupUniformityInfo &SUI,
                                             unsigned &Nodes, bool &SawSimdId) {
   if (auto It = Analysis.DepMap.find(V); It != Analysis.DepMap.end()) {
     return It->second;
@@ -2700,7 +1935,7 @@ int MatrixMadLowerer::classifySimdIdPtrExpr(Value *V,
     int Res = 0;
     for (Value *Op : Inst->operands()) {
       int OpDep =
-          classifySimdIdPtrExpr(Op, Analysis, DT, PDT, Nodes, SawSimdId);
+          classifySimdIdPtrExpr(Op, Analysis, DT, SUI, Nodes, SawSimdId);
       if (OpDep < 0) {
         Analysis.DepMap[V] = -1;
         return -1;
@@ -2712,12 +1947,12 @@ int MatrixMadLowerer::classifySimdIdPtrExpr(Value *V,
     Analysis.DepMap[V] = Res;
     return Res;
   }
-  if (isSubgroupUniform(V, Analysis.CallerFn, DT, PDT, UsePacked32Layout)) {
+  if (SUI.isUniform(V)) {
     Analysis.DepMap[V] = 0;
     return 0;
   }
   if (auto *PN = dyn_cast<PHINode>(V);
-      PN && matchHoistableLoopIdxPhi(PN, Analysis, DT, PDT)) {
+      PN && matchHoistableLoopIdxPhi(PN, Analysis, DT, SUI)) {
     Analysis.DepMap[V] = 1;
     return 1;
   }
@@ -3086,7 +2321,8 @@ MatrixMadLowerer::tryLoadDirectLanePair(Value *AVal, CallInst *AnchorCI) {
     return {nullptr, nullptr};
   }
   DominatorTree &DT = getDomTree(CallerFn);
-  PostDominatorTree &PDT = getPostDomTree(CallerFn);
+  const SubgroupUniformityInfo &SUI = getUniformityInfo(CallerFn);
+  const CrossLaneLoadRaceFreedomInfo &RFI = getRaceFreedomInfo(CallerFn);
   tryLowerLoopPtrPhi(LI->getPointerOperand(), M, DT, DeadPtrCandidates);
 
   if (auto It = DirectLaneLoadCache.find(LI); It != DirectLaneLoadCache.end()) {
@@ -3100,15 +2336,11 @@ MatrixMadLowerer::tryLoadDirectLanePair(Value *AVal, CallInst *AnchorCI) {
       M.getDataLayout().getTypeStoreSize(LI->getType()) != NumRows * 2) {
     return {nullptr, nullptr};
   }
-  auto IsUniform = [&](Value *V) {
-    return isSubgroupUniform(V, CallerFn, DT, PDT, UsePacked32Layout);
-  };
   if (LI->getParent() != AnchorCI->getParent() &&
-      !isControlFlowSubgroupUniform(LI->getParent(), AnchorCI->getParent(), DT,
-                                    PDT, IsUniform)) {
+      !SUI.isControlFlowUniform(LI->getParent(), AnchorCI->getParent())) {
     return {nullptr, nullptr};
   }
-  if (!isMemoryRaceFreeForCrossLaneLoad(LI, UsePacked32Layout)) {
+  if (!RFI.isRaceFree(LI)) {
     return {nullptr, nullptr};
   }
 
@@ -3120,7 +2352,7 @@ MatrixMadLowerer::tryLoadDirectLanePair(Value *AVal, CallInst *AnchorCI) {
   DirectLoadAnalysis Analysis{LI, CallerFn, {}, {}, {}};
   unsigned Nodes = 0;
   bool SawSimdId = false;
-  if (classifySimdIdPtrExpr(Ptr, Analysis, DT, PDT, Nodes, SawSimdId) != 1 ||
+  if (classifySimdIdPtrExpr(Ptr, Analysis, DT, SUI, Nodes, SawSimdId) != 1 ||
       !SawSimdId) {
     return {nullptr, nullptr};
   }
@@ -3384,15 +2616,11 @@ MatrixMadLowerer::findUniformMaterializationBlock(Instruction *Anchor,
   BasicBlock *AnchorBB = Anchor->getParent();
   Function *CallerFn = AnchorBB->getParent();
   DominatorTree &DT = getDomTree(CallerFn);
-  PostDominatorTree &PDT = getPostDomTree(CallerFn);
+  const SubgroupUniformityInfo &SUI = getUniformityInfo(CallerFn);
   if (!DT.isReachableFromEntry(EmitBB) || !DT.dominates(AnchorBB, EmitBB)) {
     return AnchorBB;
   }
-  auto IsUniform = [&](Value *Cond) {
-    return isSubgroupUniform(Cond, CallerFn, DT, PDT, UsePacked32Layout);
-  };
-  while (EmitBB != AnchorBB &&
-         !isControlFlowSubgroupUniform(AnchorBB, EmitBB, DT, PDT, IsUniform)) {
+  while (EmitBB != AnchorBB && !SUI.isControlFlowUniform(AnchorBB, EmitBB)) {
     DomTreeNode *Node = DT.getNode(EmitBB);
     if (!Node || !Node->getIDom()) {
       return AnchorBB;
@@ -3505,19 +2733,22 @@ void MatrixMadLowerer::cleanupDeadInstructions() {
   eraseDeadInstructions(DeadPtrCandidates);
 }
 
-bool lowerIntelSubGroupMatrixMad(Function &F, Builtins::BuiltinType Builtin) {
+bool lowerIntelSubGroupMatrixMad(Function &F, Builtins::BuiltinType Builtin,
+                                 FunctionAnalysisManager &FAM) {
   if (Builtin == Builtins::kIntelSubGroupI8U8MatrixMadK32 ||
       Builtin == Builtins::kIntelSubGroupU8I8MatrixMadK32) {
     return emitMixedSignednessErrorStub(F, Builtin);
   }
-  MatrixMadLowerer Lowerer(F, Builtin);
+  MatrixMadLowerer Lowerer(F, Builtin, FAM);
   return Lowerer.run();
 }
 
 } // namespace
 
 PreservedAnalyses
-clspv::LowerIntelSubgroupMatrixPass::run(Module &M, ModuleAnalysisManager &) {
+clspv::LowerIntelSubgroupMatrixPass::run(Module &M,
+                                         ModuleAnalysisManager &MAM) {
+  auto &FAM = MAM.getResult<FunctionAnalysisManagerModuleProxy>(M).getManager();
   SmallVector<Function *, 8> MatrixMadFuncs;
   SmallVector<Function *, 8> BlockReadFuncs;
   for (Function &F : M) {
@@ -3540,7 +2771,7 @@ clspv::LowerIntelSubgroupMatrixPass::run(Module &M, ModuleAnalysisManager &) {
   SmallVector<Function *, 8> DeadFuncs;
   for (Function *F : MatrixMadFuncs) {
     auto BT = Builtins::Lookup(F).getType();
-    if (lowerIntelSubGroupMatrixMad(*F, BT)) {
+    if (lowerIntelSubGroupMatrixMad(*F, BT, FAM)) {
       Changed = true;
       if (F->use_empty()) {
         DeadFuncs.push_back(F);
@@ -3548,7 +2779,7 @@ clspv::LowerIntelSubgroupMatrixPass::run(Module &M, ModuleAnalysisManager &) {
     }
   }
   for (Function *F : BlockReadFuncs) {
-    if (lowerIntelSubGroupBlockRead(*F)) {
+    if (lowerIntelSubGroupBlockRead(*F, FAM)) {
       Changed = true;
       if (F->use_empty()) {
         DeadFuncs.push_back(F);

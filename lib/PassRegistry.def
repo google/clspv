@@ -81,4 +81,20 @@ MODULE_PASS("zero-initialize-allocas", clspv::ZeroInitializeAllocasPass)
 #define FUNCTION_PASS(NAME, CREATE_PASS)
 #endif // FUNCTION_PASS
 FUNCTION_PASS("fixup-structured-cfg", clspv::FixupStructuredCFGPass)
+FUNCTION_PASS("print<clspv-cross-lane-load-race-freedom>",
+              clspv::CrossLaneLoadRaceFreedomPrinterPass)
+FUNCTION_PASS("print<clspv-subgroup-uniformity>",
+              clspv::SubgroupUniformityPrinterPass)
 FUNCTION_PASS("reorder-basic-blocks", clspv::ReorderBasicBlocksPass)
+
+#ifndef FUNCTION_ANALYSIS
+#define FUNCTION_ANALYSIS(NAME, CREATE_PASS)
+#endif // FUNCTION_ANALYSIS
+FUNCTION_ANALYSIS("clspv-cross-lane-load-race-freedom",
+                  clspv::CrossLaneLoadRaceFreedomAnalysis)
+FUNCTION_ANALYSIS("clspv-subgroup-uniformity",
+                  clspv::SubgroupUniformityAnalysis)
+
+#undef MODULE_PASS
+#undef FUNCTION_PASS
+#undef FUNCTION_ANALYSIS
