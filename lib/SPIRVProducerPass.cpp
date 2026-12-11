@@ -4987,10 +4987,10 @@ SPIRVProducerPassImpl::ensureCoopMatScratchVar(const Function *Fn) {
     Ops << spv::StorageClassWorkgroup << ScratchArrTyID;
     SPIRVID ScratchPtrTyID = addSPIRVInst<kTypes>(spv::OpTypePointer, Ops);
 
-    Info.VarID = addSPIRVGlobalVariable(
-        ScratchPtrTyID, spv::StorageClassWorkgroup,
-        /*DataTypeID=*/SPIRVID(0), /*InitID=*/SPIRVID(0),
-        /*add_interface=*/false);
+    Info.VarID =
+        addSPIRVGlobalVariable(ScratchPtrTyID, spv::StorageClassWorkgroup,
+                               /*DataTypeID=*/SPIRVID(0), /*InitID=*/SPIRVID(0),
+                               /*add_interface=*/false);
   }
 
   // NonSemantic.ClspvReflection WorkgroupVariableSize encodes a constant byte
@@ -5046,9 +5046,9 @@ SPIRVID SPIRVProducerPassImpl::emitCoopMatLoadFromScratch(
     spv::CooperativeMatrixLayout Layout, uint32_t Vec4Stride) {
   emitCoopMatSubgroupBarrier();
 
-  SPIRVID BasePtr = emitCoopMatScratchPtr(Scratch, CoopMatScratchPtrVec4TyID,
-                                          SubgroupId,
-                                          {getSPIRVInt32Constant(0)});
+  SPIRVID BasePtr =
+      emitCoopMatScratchPtr(Scratch, CoopMatScratchPtrVec4TyID, SubgroupId,
+                            {getSPIRVInt32Constant(0)});
   bool Untyped = Option::UntypedPointerAddressSpace(AddressSpace::Local);
   SPIRVID LayoutID = getSPIRVInt32Constant(Layout);
   SPIRVID StrideID =
@@ -5155,9 +5155,9 @@ SPIRVID SPIRVProducerPassImpl::emitCoopMatLoadB(const Function *Fn,
   Ops << Ptr1 << BHiID << MemAccess << 16u;
   addSPIRVInst(spv::OpStore, Ops);
 
-  return emitCoopMatLoadFromScratch(
-      Scratch, MatTyID, SubgroupId, spv::CooperativeMatrixLayoutColumnMajorKHR,
-      2);
+  return emitCoopMatLoadFromScratch(Scratch, MatTyID, SubgroupId,
+                                    spv::CooperativeMatrixLayoutColumnMajorKHR,
+                                    2);
 }
 
 SPIRVID SPIRVProducerPassImpl::emitCoopMatLoadC(CallInst *Call) {
@@ -5228,9 +5228,9 @@ SPIRVID SPIRVProducerPassImpl::emitCoopMatStore(CallInst *Call) {
   SPIRVID LaneId =
       loadCoopMatSubgroupBuiltin(spv::BuiltInSubgroupLocalInvocationId);
 
-  SPIRVID BasePtr = emitCoopMatScratchPtr(Scratch, CoopMatScratchPtrVec4TyID,
-                                          SubgroupId,
-                                          {getSPIRVInt32Constant(0)});
+  SPIRVID BasePtr =
+      emitCoopMatScratchPtr(Scratch, CoopMatScratchPtrVec4TyID, SubgroupId,
+                            {getSPIRVInt32Constant(0)});
   bool Untyped = Option::UntypedPointerAddressSpace(AddressSpace::Local);
   constexpr uint32_t Vec4Stride = 4;
   SPIRVID LayoutID =

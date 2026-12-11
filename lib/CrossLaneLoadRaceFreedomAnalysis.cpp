@@ -96,9 +96,8 @@ std::optional<APInt> evalConstInt(const Value *V, unsigned Depth = 0) {
     if (!Cond || Cond->getBitWidth() != 1) {
       return std::nullopt;
     }
-    return evalConstInt(Cond->isOne() ? SI->getTrueValue()
-                                      : SI->getFalseValue(),
-                        Depth + 1);
+    return evalConstInt(
+        Cond->isOne() ? SI->getTrueValue() : SI->getFalseValue(), Depth + 1);
   }
   if (const auto *IC = dyn_cast<ICmpInst>(V)) {
     auto L = evalConstInt(IC->getOperand(0), Depth + 1);
