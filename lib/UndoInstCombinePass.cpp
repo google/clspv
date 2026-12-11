@@ -71,7 +71,7 @@ bool clspv::UndoInstCombinePass::runOnFunction(Function &F) {
       changed |= UndoBoolVectorReduce(&I);
     }
   }
-  changed |= UndoCoopMatSelect(F);
+  changed |= UndoUnsupportedSelect(F);
 
   return changed;
 }
@@ -360,7 +360,7 @@ bool clspv::UndoInstCombinePass::UndoBoolVectorReduce(Instruction *inst) {
   return true;
 }
 
-bool clspv::UndoInstCombinePass::UndoCoopMatSelect(Function &F) {
+bool clspv::UndoInstCombinePass::UndoUnsupportedSelect(Function &F) {
   const bool ExpandAggregateSelects =
       clspv::Option::SpvVersion() < clspv::Option::SPIRVVersion::SPIRV_1_4;
   SmallVector<SelectInst *, 4> SelectsToExpand;

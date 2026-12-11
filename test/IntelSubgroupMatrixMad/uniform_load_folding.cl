@@ -8,8 +8,9 @@
 // RUN: spirv-val --target-env vulkan1.2 %t.packed32.spv
 
 // Verifies:
-// 1. Static multi-subgroup Workgroup scratch sizing (4 subgroups = 2048 bytes
-//    for reqd_work_group_size(16, 4, 1)) in portable mode.
+// 1. Per-size static Workgroup scratch sizing (4 subgroups = 2048 bytes for
+//    reqd_work_group_size(16, 4, 1) and 1 subgroup = 512 bytes for
+//    reqd_work_group_size(16, 1, 1)) in portable mode.
 // 2. Shuffle-free direct C0/C1 folding of subgroup-uniform-base Matrix A loads
 //    using get_sub_group_id() and size-1 Z dimension (get_local_id(2)) in both
 //    portable and packed32-row-ac-col-b modes.
@@ -30,6 +31,7 @@
 // CHECK-DAG: [[uint_3:%[a-zA-Z0-9_]+]] = OpConstant [[uint]] 3{{$}}
 // CHECK-DAG: [[uint_8:%[a-zA-Z0-9_]+]] = OpConstant [[uint]] 8{{$}}
 // CHECK-DAG: [[uint_16:%[a-zA-Z0-9_]+]] = OpConstant [[uint]] 16{{$}}
+// PORTABLE-DAG: [[uint_512:%[a-zA-Z0-9_]+]] = OpConstant [[uint]] 512{{$}}
 // PORTABLE-DAG: [[uint_2048:%[a-zA-Z0-9_]+]] = OpConstant [[uint]] 2048{{$}}
 // CHECK-DAG: [[matC:%[a-zA-Z0-9_]+]] = OpTypeCooperativeMatrixKHR [[float]] [[uint_3]] [[uint_8]] [[uint_16]] [[uint_2]]
 // CHECK-NOT: OpSpecConstantOp
@@ -62,7 +64,8 @@
 // PACKED32-NOT: OpGroupNonUniformShuffle
 // CHECK: OpFunctionEnd
 
-// PORTABLE: OpExtInst {{.*}} WorkgroupVariableSize {{.*}} [[uint_2048]]
+// PORTABLE-DAG: OpExtInst {{.*}} WorkgroupVariableSize {{.*}} [[uint_2048]]
+// PORTABLE-DAG: OpExtInst {{.*}} WorkgroupVariableSize {{.*}} [[uint_512]]
 
 #pragma OPENCL EXTENSION cl_khr_subgroups : enable
 

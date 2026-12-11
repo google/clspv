@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <optional>
 
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/IR/CFG.h"
@@ -38,7 +39,7 @@ using namespace clspv;
 
 namespace {
 
-// Maximum expression recursion depth evaluated by evalConstU32.
+// Maximum expression recursion depth evaluated by evalConstInt.
 constexpr unsigned kMaxConstEvalDepth = 12;
 
 // Maximum pointer-peeling steps in getUnderlyingBaseObj.
@@ -47,23 +48,24 @@ constexpr unsigned kMaxBaseObjPeelSteps = 32;
 // Maximum number of basic blocks visited in a single CFG race-freedom walk.
 constexpr size_t kMaxRaceFreedomCFGBlocks = 64;
 
-// Conservatively evaluates a constant 32-bit unsigned integer expression up to
-// kMaxConstEvalDepth levels deep. Returns std::nullopt if V depends on
-// non-constant values, uses an unsupported operation, or exceeds the recursion
-// depth limit.
-std::optional<uint32_t> evalConstU32(const Value *V, unsigned Depth = 0) {
+// Conservatively evaluates a constant integer expression at each operand's
+// exact IR bit width up to kMaxConstEvalDepth levels deep. Returns
+// std::nullopt if V depends on non-constant values, uses an unsupported or
+// poison-producing operation, or exceeds the recursion depth limit.
+std::optional<APInt> evalConstInt(const Value *V, unsigned Depth = 0) {
   if (Depth > kMaxConstEvalDepth) {
     return std::nullopt;
   }
   if (const auto *CI = dyn_cast<ConstantInt>(V)) {
-    return static_cast<uint32_t>(CI->getZExtValue());
+    return CI->getValue();
   }
   if (const auto *BO = dyn_cast<BinaryOperator>(V)) {
-    auto L = evalConstU32(BO->getOperand(0), Depth + 1);
-    auto R = evalConstU32(BO->getOperand(1), Depth + 1);
-    if (!L || !R) {
+    auto L = evalConstInt(BO->getOperand(0), Depth + 1);
+    auto R = evalConstInt(BO->getOperand(1), Depth + 1);
+    if (!L || !R || L->getBitWidth() != R->getBitWidth()) {
       return std::nullopt;
     }
+    unsigned Width = L->getBitWidth();
     switch (BO->getOpcode()) {
     case Instruction::And:
       return *L & *R;
@@ -72,9 +74,15 @@ std::optional<uint32_t> evalConstU32(const Value *V, unsigned Depth = 0) {
     case Instruction::Xor:
       return *L ^ *R;
     case Instruction::Shl:
-      return (*R < 32) ? (*L << *R) : 0u;
+      if (!R->ult(Width)) {
+        return std::nullopt;
+      }
+      return L->shl(*R);
     case Instruction::LShr:
-      return (*R < 32) ? (*L >> *R) : 0u;
+      if (!R->ult(Width)) {
+        return std::nullopt;
+      }
+      return L->lshr(*R);
     case Instruction::Add:
       return *L + *R;
     case Instruction::Sub:
@@ -84,29 +92,40 @@ std::optional<uint32_t> evalConstU32(const Value *V, unsigned Depth = 0) {
     }
   }
   if (const auto *SI = dyn_cast<SelectInst>(V)) {
-    auto Cond = evalConstU32(SI->getCondition(), Depth + 1);
-    if (!Cond) {
+    auto Cond = evalConstInt(SI->getCondition(), Depth + 1);
+    if (!Cond || Cond->getBitWidth() != 1) {
       return std::nullopt;
     }
-    return evalConstU32(*Cond ? SI->getTrueValue() : SI->getFalseValue(),
+    return evalConstInt(Cond->isOne() ? SI->getTrueValue()
+                                      : SI->getFalseValue(),
                         Depth + 1);
   }
   if (const auto *IC = dyn_cast<ICmpInst>(V)) {
-    auto L = evalConstU32(IC->getOperand(0), Depth + 1);
-    auto R = evalConstU32(IC->getOperand(1), Depth + 1);
-    if (!L || !R) {
+    auto L = evalConstInt(IC->getOperand(0), Depth + 1);
+    auto R = evalConstInt(IC->getOperand(1), Depth + 1);
+    if (!L || !R || L->getBitWidth() != R->getBitWidth()) {
       return std::nullopt;
     }
     switch (IC->getPredicate()) {
     case ICmpInst::ICMP_EQ:
-      return (*L == *R) ? 1u : 0u;
+      return APInt(1, *L == *R ? 1u : 0u);
     case ICmpInst::ICMP_NE:
-      return (*L != *R) ? 1u : 0u;
+      return APInt(1, *L != *R ? 1u : 0u);
     default:
       return std::nullopt;
     }
   }
   return std::nullopt;
+}
+
+// Conservatively evaluates V as an unsigned 32-bit integer constant, returning
+// std::nullopt if evaluation fails or the result does not fit in 32 bits.
+std::optional<uint32_t> evalConstU32(const Value *V) {
+  auto Res = evalConstInt(V);
+  if (!Res || Res->getActiveBits() > 32) {
+    return std::nullopt;
+  }
+  return static_cast<uint32_t>(Res->getZExtValue());
 }
 
 // Conservatively returns true if I is an OpenCL barrier builtin or lowered
@@ -373,7 +392,7 @@ bool hasNoUnsynchronizedWritesInCFG(const LoadInst *LI, unsigned AS,
 namespace clspv {
 
 bool CrossLaneLoadRaceFreedomInfo::isRaceFree(const LoadInst *LI) const {
-  if (!LI) {
+  if (!LI || !LI->isSimple()) {
     return false;
   }
   unsigned AS = LI->getPointerAddressSpace();

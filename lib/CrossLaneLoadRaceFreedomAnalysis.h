@@ -37,8 +37,9 @@ namespace clspv {
 // - Scope is intra-procedural and restricted to SPIR_KERNEL functions (except
 //   for loads from __constant memory or constant global variables); non-kernel
 //   functions conservatively return false because caller writes are invisible.
-// - Only __constant, __global, and __local address spaces are proven race-free;
-//   private, generic, and other address spaces conservatively return false.
+// - Only simple (non-volatile, non-atomic) loads from __constant, __global,
+//   and __local address spaces are proven race-free; volatile, atomic,
+//   private, generic, and other loads conservatively return false.
 // - Backward (RAW) and forward (WAR) CFG traversals visit at most 64 basic
 //   blocks; larger unsynchronized regions conservatively return false.
 // - Barrier flag and SPIR-V OpControlBarrier operand evaluation is limited to

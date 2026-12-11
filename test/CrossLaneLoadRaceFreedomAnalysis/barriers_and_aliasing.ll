@@ -87,6 +87,46 @@ entry:
   ret void
 }
 
+; Non-32-bit constant expressions feeding barrier flags are evaluated at their
+; exact IR bit width (preventing false equality after 32-bit truncation, avoiding
+; assertions on >64-bit constants, and preserving narrow-width wrapping).
+; PORTABLE-LABEL: CrossLaneLoadRaceFreedomInfo for function 'spirv_op_barrier_i64_trunc_no_false_eq' (layout=portable):
+; PORTABLE: [MAY_RACE]  %v = load i32, ptr addrspace(3) @local_buf
+define spir_kernel void @spirv_op_barrier_i64_trunc_no_false_eq() {
+entry:
+  store i32 1, ptr addrspace(3) @local_buf, align 4
+  %cmp = icmp eq i64 0, 4294967296
+  %sem = select i1 %cmp, i32 264, i32 0
+  call spir_func void @spirv.op.224(i32 224, i32 3, i32 2, i32 %sem)
+  %v = load i32, ptr addrspace(3) @local_buf, align 4
+  ret void
+}
+
+; PORTABLE-LABEL: CrossLaneLoadRaceFreedomInfo for function 'spirv_op_barrier_i128_no_assert' (layout=portable):
+; PORTABLE: [MAY_RACE]  %v = load i32, ptr addrspace(3) @local_buf
+define spir_kernel void @spirv_op_barrier_i128_no_assert() {
+entry:
+  store i32 1, ptr addrspace(3) @local_buf, align 4
+  %cmp = icmp eq i128 0, 18446744073709551616
+  %sem = select i1 %cmp, i32 264, i32 0
+  call spir_func void @spirv.op.224(i32 224, i32 3, i32 2, i32 %sem)
+  %v = load i32, ptr addrspace(3) @local_buf, align 4
+  ret void
+}
+
+; PORTABLE-LABEL: CrossLaneLoadRaceFreedomInfo for function 'spirv_op_barrier_i8_wrap_sub' (layout=portable):
+; PORTABLE: [RACE_FREE]  %v = load i32, ptr addrspace(3) @local_buf
+define spir_kernel void @spirv_op_barrier_i8_wrap_sub() {
+entry:
+  store i32 1, ptr addrspace(3) @local_buf, align 4
+  %sub = sub i8 0, 1
+  %cmp = icmp eq i8 %sub, -1
+  %sem = select i1 %cmp, i32 264, i32 0
+  call spir_func void @spirv.op.224(i32 224, i32 3, i32 2, i32 %sem)
+  %v = load i32, ptr addrspace(3) @local_buf, align 4
+  ret void
+}
+
 ; Forward WAR between distinct __global kernel arguments without noalias:
 ; MAY_RACE in portable layout, RACE_FREE in packed32-row-ac-col-b.
 ; PORTABLE-LABEL: CrossLaneLoadRaceFreedomInfo for function 'global_war_distinct_no_restrict' (layout=portable):

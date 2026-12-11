@@ -48,3 +48,24 @@ entry:
   %l_load = load i32, ptr addrspace(3) @local_buf, align 4
   ret void
 }
+
+; Volatile and atomic loads are never race-free, even in __constant or clean
+; __global/__local memory.
+; CHECK-LABEL: CrossLaneLoadRaceFreedomInfo for function 'volatile_and_atomic_loads' (layout=portable):
+; CHECK: BB %entry:
+; CHECK-NEXT: [MAY_RACE]  %c_vol = load volatile i32, ptr addrspace(2) %cbuf
+; CHECK-NEXT: [MAY_RACE]  %c_atom = load atomic i32, ptr addrspace(2) %cbuf monotonic
+; CHECK-NEXT: [MAY_RACE]  %g_vol = load volatile i32, ptr addrspace(1) %gbuf
+; CHECK-NEXT: [MAY_RACE]  %g_atom = load atomic i32, ptr addrspace(1) %gbuf monotonic
+; CHECK-NEXT: [MAY_RACE]  %l_vol = load volatile i32, ptr addrspace(3) @local_buf
+; CHECK-NEXT: [MAY_RACE]  %l_atom = load atomic i32, ptr addrspace(3) @local_buf monotonic
+define spir_kernel void @volatile_and_atomic_loads(ptr addrspace(1) %gbuf, ptr addrspace(2) %cbuf) {
+entry:
+  %c_vol = load volatile i32, ptr addrspace(2) %cbuf, align 4
+  %c_atom = load atomic i32, ptr addrspace(2) %cbuf monotonic, align 4
+  %g_vol = load volatile i32, ptr addrspace(1) %gbuf, align 4
+  %g_atom = load atomic i32, ptr addrspace(1) %gbuf monotonic, align 4
+  %l_vol = load volatile i32, ptr addrspace(3) @local_buf, align 4
+  %l_atom = load atomic i32, ptr addrspace(3) @local_buf monotonic, align 4
+  ret void
+}
