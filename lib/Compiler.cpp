@@ -636,6 +636,7 @@ int RunPassPipeline(llvm::Module &M, llvm::raw_svector_ostream *binaryStream,
   si.registerCallbacks(PIC, &mam);
   llvm::PassBuilder pb(M.getContext(), nullptr, llvm::PipelineTuningOptions(),
                        std::nullopt, &PIC);
+  clspv::RegisterClspvPassBuilderCallback(&pb);
   pb.registerModuleAnalyses(mam);
   pb.registerCGSCCAnalyses(cgam);
   pb.registerFunctionAnalyses(fam);
