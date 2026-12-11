@@ -1579,9 +1579,6 @@ private:
     Value *C0;
     Value *C1;
     Value *IsLoHalf;
-    Value *EvenSrcLane;
-    Value *OddSrcLane;
-    Value *IsEvenCol;
   };
 
   struct CoopMatAccRef {
@@ -1679,15 +1676,11 @@ private:
                                           Function *CallerFn, IRBuilder<> &B);
   Value *buildRowMajor16Words(Value *PackedVec4, Function *CallerFn,
                               IRBuilder<> &B);
-  MaterializedMat untransposePacked32F16Acc(Value *LoVec, Value *HiVec,
-                                            Function *CallerFn, IRBuilder<> &B);
-  Value *emitLoadVec4sToMatC(Value *CLo, Value *CHi, Function *CallerFn,
-                             IRBuilder<> &B);
-  MaterializedMat emitStoreMat(Value *Mat, Function *CallerFn, IRBuilder<> &B);
-  Value *getAccAsVec4(Value *Val, Function *CallerFn, IRBuilder<> &B);
-  Value *getMatC(Value *Val, Function *CallerFn, IRBuilder<> &B);
-  Value *getPairedMatC(Value *ValLo, Value *ValHi, Function *CallerFn,
-                       IRBuilder<> &B);
+  Value *emitLoadVec4sToMatC(Value *CLo, Value *CHi, IRBuilder<> &B);
+  MaterializedMat emitStoreMat(Value *Mat, IRBuilder<> &B);
+  Value *getAccAsVec4(Value *Val, IRBuilder<> &B);
+  Value *getMatC(Value *Val, IRBuilder<> &B);
+  Value *getPairedMatC(Value *ValLo, Value *ValHi, IRBuilder<> &B);
   Value *emitValFromStoreRes(const MaterializedMat &MatRes, unsigned RowOffset,
                              IRBuilder<> &B);
   Value *packASlice(Value *A, IRBuilder<> &B);
@@ -1758,14 +1751,11 @@ private:
   Type *FloatTy;
   Type *HalfTy;
   FixedVectorType *Vec2Int16Ty;
-  FixedVectorType *Vec2Int32Ty;
   FixedVectorType *Vec4Int32Ty;
   Type *CallRetTy;
   bool IsHalfRet;
   bool IsFloat;
-  bool UseF16Acc;
   bool UsePacked32Layout;
-  bool ConvertHalfAcc;
   Type *ElemABTy;
   uint32_t KDim;
   Type *ElemCTy;
@@ -1818,17 +1808,14 @@ MatrixMadLowerer::MatrixMadLowerer(Function &F, Builtins::BuiltinType Builtin)
       Int8Ty(Type::getInt8Ty(C)), Int32Ty(Type::getInt32Ty(C)),
       FloatTy(Type::getFloatTy(C)), HalfTy(Type::getHalfTy(C)),
       Vec2Int16Ty(FixedVectorType::get(Type::getInt16Ty(C), 2)),
-      Vec2Int32Ty(FixedVectorType::get(Int32Ty, 2)),
       Vec4Int32Ty(FixedVectorType::get(Int32Ty, 4)),
       CallRetTy(F.getReturnType()),
       IsHalfRet(CallRetTy->getScalarType()->isHalfTy()),
       IsFloat(Builtin == Builtins::kIntelSubGroupF16F16MatrixMadK16),
-      UseF16Acc(IsFloat && IsHalfRet && clspv::Option::CoopMatF16Acc()),
       UsePacked32Layout(clspv::Option::CoopMatLayout() ==
                         clspv::Option::CoopMatLayoutMode::Packed32RowACColB),
-      ConvertHalfAcc(IsHalfRet && !UseF16Acc),
       ElemABTy(IsFloat ? HalfTy : Int8Ty), KDim(IsFloat ? 16 : 32),
-      ElemCTy(UseF16Acc ? HalfTy : (IsFloat ? FloatTy : Int32Ty)),
+      ElemCTy(IsFloat ? FloatTy : Int32Ty),
       Vec4AccTy(FixedVectorType::get(ElemCTy, 4)),
       StoreRetTy(StructType::get(C, {Vec4AccTy, Vec4AccTy})),
       CoopMatStageMemEffects(UsePacked32Layout
@@ -2318,8 +2305,7 @@ void MatrixMadLowerer::initBuiltins() {
   const char *MulAddName = nullptr;
   switch (Builtin) {
   case Builtins::kIntelSubGroupF16F16MatrixMadK16:
-    MulAddName = UseF16Acc ? "clspv.coopmat_muladd_f16_acc_f16"
-                           : "clspv.coopmat_muladd_f16";
+    MulAddName = "clspv.coopmat_muladd_f16";
     break;
   case Builtins::kIntelSubGroupI8I8MatrixMadK32:
     MulAddName = "clspv.coopmat_muladd_i8";
@@ -2349,19 +2335,14 @@ Function *MatrixMadLowerer::getLoadBFn() {
 }
 
 Function *MatrixMadLowerer::getLoadCFn() {
-  if (UseF16Acc) {
-    return getOrCreateCoopMatFn("clspv.coopmat_load_c_f16", MatCTy,
-                                {Vec4Int32Ty}, CoopMatStageMemEffects);
-  }
   return getOrCreateCoopMatFn(
       IsFloat ? "clspv.coopmat_load_c_f32" : "clspv.coopmat_load_c_i32", MatCTy,
       {Vec4AccTy, Vec4AccTy}, CoopMatStageMemEffects);
 }
 
 Function *MatrixMadLowerer::getStoreFn() {
-  const char *Name = UseF16Acc ? "clspv.coopmat_store_f16"
-                               : (IsFloat ? "clspv.coopmat_store_f32"
-                                          : "clspv.coopmat_store_i32");
+  const char *Name =
+      IsFloat ? "clspv.coopmat_store_f32" : "clspv.coopmat_store_i32";
   return getOrCreateCoopMatFn(Name, StoreRetTy, {MatCTy},
                               CoopMatStageMemEffects);
 }
@@ -2392,17 +2373,7 @@ MatrixMadLowerer::getLaneInfo(Function *CallerFn) {
   Value *C0 = EntryB.CreateShl(ColDword, EntryB.getInt32(1));
   Value *C1 = EntryB.CreateOr(C0, EntryB.getInt32(1));
   Value *IsLoHalf = EntryB.CreateICmpULT(LaneId, EntryB.getInt32(8));
-  Value *EvenSrcLane = nullptr;
-  Value *OddSrcLane = nullptr;
-  Value *IsEvenCol = nullptr;
-  if (UseF16Acc && UsePacked32Layout) {
-    EvenSrcLane = EntryB.CreateLShr(LaneId, EntryB.getInt32(1));
-    OddSrcLane = EntryB.CreateOr(EvenSrcLane, EntryB.getInt32(8));
-    Value *ColBit = EntryB.CreateAnd(LaneId, EntryB.getInt32(1));
-    IsEvenCol = EntryB.CreateICmpEQ(ColBit, EntryB.getInt32(0));
-  }
-  LaneShuffleInfo Info{LaneId,      C0,         C1,       IsLoHalf,
-                       EvenSrcLane, OddSrcLane, IsEvenCol};
+  LaneShuffleInfo Info{LaneId, C0, C1, IsLoHalf};
   FuncLaneMap[CallerFn] = Info;
   return Info;
 }
@@ -2466,73 +2437,25 @@ Value *MatrixMadLowerer::buildRowMajor16Words(Value *PackedVec4,
   return combineLanePairToRowMajor16Words(S0, S1, CallerFn, B);
 }
 
-// In Packed32RowACColB layout, 8x16 FP16 accumulator components are packed in
-// 4 row-major dwords per lane with lanes 0..7 holding even rows and lanes
-// 8..15 holding odd rows. Transpose back to per-lane OpenCL column vectors
-// (lane l receives column l, rows 0..7).
-MatrixMadLowerer::MaterializedMat MatrixMadLowerer::untransposePacked32F16Acc(
-    Value *LoVec, Value *HiVec, Function *CallerFn, IRBuilder<> &B) {
-  Value *LoI32 = B.CreateBitCast(LoVec, Vec2Int32Ty);
-  Value *HiI32 = B.CreateBitCast(HiVec, Vec2Int32Ty);
-  Value *Packed = B.CreateShuffleVector(LoI32, HiI32, {0, 1, 2, 3});
-  LaneShuffleInfo Info = getLaneInfo(CallerFn);
-  Function *ShufFn = getSubGroupShuffleVec4Fn();
-  Value *EvenW = createSpirFuncCall(B, ShufFn, {Packed, Info.EvenSrcLane});
-  Value *OddW = createSpirFuncCall(B, ShufFn, {Packed, Info.OddSrcLane});
-  auto *Vec2HalfTy = FixedVectorType::get(HalfTy, 2);
-  Value *Rows[8];
-  for (unsigned i = 0; i < 4; ++i) {
-    Value *EvenWord = B.CreateExtractElement(EvenW, B.getInt32(i));
-    Value *OddWord = B.CreateExtractElement(OddW, B.getInt32(i));
-    Value *EvenPair = B.CreateBitCast(EvenWord, Vec2HalfTy);
-    Value *OddPair = B.CreateBitCast(OddWord, Vec2HalfTy);
-    Value *EvenLo = B.CreateExtractElement(EvenPair, B.getInt32(0));
-    Value *EvenHi = B.CreateExtractElement(EvenPair, B.getInt32(1));
-    Value *OddLo = B.CreateExtractElement(OddPair, B.getInt32(0));
-    Value *OddHi = B.CreateExtractElement(OddPair, B.getInt32(1));
-    Rows[2 * i] = B.CreateSelect(Info.IsEvenCol, EvenLo, EvenHi);
-    Rows[2 * i + 1] = B.CreateSelect(Info.IsEvenCol, OddLo, OddHi);
-  }
-  Value *OutLo = PoisonValue::get(Vec4AccTy);
-  Value *OutHi = PoisonValue::get(Vec4AccTy);
-  for (unsigned i = 0; i < 4; ++i) {
-    OutLo = B.CreateInsertElement(OutLo, Rows[i], B.getInt32(i));
-    OutHi = B.CreateInsertElement(OutHi, Rows[i + 4], B.getInt32(i));
-  }
-  return {OutLo, OutHi, cast<Instruction>(OutHi)};
-}
-
 Value *MatrixMadLowerer::emitLoadVec4sToMatC(Value *CLo, Value *CHi,
-                                             Function *CallerFn,
                                              IRBuilder<> &B) {
   if (isNullConstant(CLo) && isNullConstant(CHi)) {
     return Constant::getNullValue(MatCTy);
-  }
-  if (UseF16Acc) {
-    Value *LoI32 = B.CreateBitCast(CLo, Vec2Int32Ty);
-    Value *HiI32 = B.CreateBitCast(CHi, Vec2Int32Ty);
-    Value *Packed = B.CreateShuffleVector(LoI32, HiI32, {0, 1, 2, 3});
-    Value *Words = buildRowMajor16Words(Packed, CallerFn, B);
-    return createSpirFuncCall(B, getLoadCFn(), {Words});
   }
   return createSpirFuncCall(B, getLoadCFn(), {CLo, CHi});
 }
 
 MatrixMadLowerer::MaterializedMat
-MatrixMadLowerer::emitStoreMat(Value *Mat, Function *CallerFn, IRBuilder<> &B) {
+MatrixMadLowerer::emitStoreMat(Value *Mat, IRBuilder<> &B) {
   Value *StoreCall = createSpirFuncCall(B, getStoreFn(), {Mat});
   Value *LoVec = B.CreateExtractValue(StoreCall, {0});
   Value *HiVec = B.CreateExtractValue(StoreCall, {1});
-  if (UseF16Acc && UsePacked32Layout) {
-    return untransposePacked32F16Acc(LoVec, HiVec, CallerFn, B);
-  }
   return {LoVec, HiVec, cast<Instruction>(HiVec)};
 }
 
-Value *MatrixMadLowerer::getAccAsVec4(Value *Val, Function *CallerFn,
-                                      IRBuilder<> &B) {
+Value *MatrixMadLowerer::getAccAsVec4(Value *Val, IRBuilder<> &B) {
   if (auto It = AccMatMap.find(Val); It != AccMatMap.end()) {
-    MaterializedMat MatRes = emitStoreMat(It->second.Mat, CallerFn, B);
+    MaterializedMat MatRes = emitStoreMat(It->second.Mat, B);
     return (It->second.RowOffset == 0) ? MatRes.LoVec : MatRes.HiVec;
   }
   if (isNullConstant(Val)) {
@@ -2541,14 +2464,14 @@ Value *MatrixMadLowerer::getAccAsVec4(Value *Val, Function *CallerFn,
   if (Val->getType() == Vec4AccTy) {
     return Val;
   }
-  if (NumRows == 4 && ConvertHalfAcc) {
+  if (NumRows == 4 && IsHalfRet) {
     return B.CreateFPExt(Val, Vec4AccTy);
   }
   Value *Vec = ConstantAggregateZero::get(Vec4AccTy);
   for (unsigned r = 0; r < std::min(NumRows, 4u); ++r) {
     Value *Elem =
         (NumRows == 1) ? Val : B.CreateExtractElement(Val, B.getInt32(r));
-    if (ConvertHalfAcc) {
+    if (IsHalfRet) {
       Elem = B.CreateFPExt(Elem, ElemCTy);
     }
     Vec = B.CreateInsertElement(Vec, Elem, B.getInt32(r));
@@ -2556,15 +2479,14 @@ Value *MatrixMadLowerer::getAccAsVec4(Value *Val, Function *CallerFn,
   return Vec;
 }
 
-Value *MatrixMadLowerer::getMatC(Value *Val, Function *CallerFn,
-                                 IRBuilder<> &B) {
+Value *MatrixMadLowerer::getMatC(Value *Val, IRBuilder<> &B) {
   if (auto It = AccMatMap.find(Val); It != AccMatMap.end()) {
     if (It->second.RowOffset == 0) {
       return It->second.Mat;
     }
-    MaterializedMat MatRes = emitStoreMat(It->second.Mat, CallerFn, B);
-    return emitLoadVec4sToMatC(
-        MatRes.HiVec, ConstantAggregateZero::get(Vec4AccTy), CallerFn, B);
+    MaterializedMat MatRes = emitStoreMat(It->second.Mat, B);
+    return emitLoadVec4sToMatC(MatRes.HiVec,
+                               ConstantAggregateZero::get(Vec4AccTy), B);
   }
   if (isNullConstant(Val)) {
     return Constant::getNullValue(MatCTy);
@@ -2572,19 +2494,18 @@ Value *MatrixMadLowerer::getMatC(Value *Val, Function *CallerFn,
   if (NumRows == 8) {
     Value *CLo = B.CreateShuffleVector(Val, {0, 1, 2, 3});
     Value *CHi = B.CreateShuffleVector(Val, {4, 5, 6, 7});
-    if (ConvertHalfAcc) {
+    if (IsHalfRet) {
       CLo = B.CreateFPExt(CLo, Vec4AccTy);
       CHi = B.CreateFPExt(CHi, Vec4AccTy);
     }
-    return emitLoadVec4sToMatC(CLo, CHi, CallerFn, B);
+    return emitLoadVec4sToMatC(CLo, CHi, B);
   }
-  Value *CLo = getAccAsVec4(Val, CallerFn, B);
-  return emitLoadVec4sToMatC(CLo, ConstantAggregateZero::get(Vec4AccTy),
-                             CallerFn, B);
+  Value *CLo = getAccAsVec4(Val, B);
+  return emitLoadVec4sToMatC(CLo, ConstantAggregateZero::get(Vec4AccTy), B);
 }
 
 Value *MatrixMadLowerer::getPairedMatC(Value *ValLo, Value *ValHi,
-                                       Function *CallerFn, IRBuilder<> &B) {
+                                       IRBuilder<> &B) {
   if (isNullConstant(ValLo) && isNullConstant(ValHi)) {
     return Constant::getNullValue(MatCTy);
   }
@@ -2595,9 +2516,9 @@ Value *MatrixMadLowerer::getPairedMatC(Value *ValLo, Value *ValHi,
       ItLo->second.Mat == ItHi->second.Mat) {
     return ItLo->second.Mat;
   }
-  Value *CLo = getAccAsVec4(ValLo, CallerFn, B);
-  Value *CHi = getAccAsVec4(ValHi, CallerFn, B);
-  return emitLoadVec4sToMatC(CLo, CHi, CallerFn, B);
+  Value *CLo = getAccAsVec4(ValLo, B);
+  Value *CHi = getAccAsVec4(ValHi, B);
+  return emitLoadVec4sToMatC(CLo, CHi, B);
 }
 
 Value *MatrixMadLowerer::emitValFromStoreRes(const MaterializedMat &MatRes,
@@ -2605,18 +2526,18 @@ Value *MatrixMadLowerer::emitValFromStoreRes(const MaterializedMat &MatRes,
                                              IRBuilder<> &B) {
   Value *LoVec = (RowOffset == 0) ? MatRes.LoVec : MatRes.HiVec;
   if (NumRows == 4) {
-    return ConvertHalfAcc ? B.CreateFPTrunc(LoVec, CallRetTy) : LoVec;
+    return IsHalfRet ? B.CreateFPTrunc(LoVec, CallRetTy) : LoVec;
   }
   if (NumRows == 1) {
     Value *Elem = B.CreateExtractElement(LoVec, B.getInt32(0));
-    return ConvertHalfAcc ? B.CreateFPTrunc(Elem, CallRetTy) : Elem;
+    return IsHalfRet ? B.CreateFPTrunc(Elem, CallRetTy) : Elem;
   }
   Value *HiVec = (NumRows > 4) ? MatRes.HiVec : nullptr;
   Value *Res = PoisonValue::get(CallRetTy);
   for (unsigned r = 0; r < NumRows; ++r) {
     Value *SrcVec = (r < 4) ? LoVec : HiVec;
     Value *Elem = B.CreateExtractElement(SrcVec, B.getInt32(r & 3));
-    if (ConvertHalfAcc) {
+    if (IsHalfRet) {
       Elem = B.CreateFPTrunc(Elem, CallRetTy->getScalarType());
     }
     Res = B.CreateInsertElement(Res, Elem, B.getInt32(r));
@@ -3413,8 +3334,7 @@ void MatrixMadLowerer::lowerMadCalls() {
                                   NextCI->getArgOperand(0), NextCI, B);
       Value *MatB = getMatB(CI->getArgOperand(1), NextCI, B);
       Value *MatC =
-          getPairedMatC(CI->getArgOperand(2), NextCI->getArgOperand(2),
-                        NextCI->getFunction(), B);
+          getPairedMatC(CI->getArgOperand(2), NextCI->getArgOperand(2), B);
       CallInst *MulAddCall =
           createSpirFuncCall(B, CoopMatFn, {MatA, MatB, MatC});
       AccMatMap[CI] = {MulAddCall, 0};
@@ -3425,7 +3345,7 @@ void MatrixMadLowerer::lowerMadCalls() {
     IRBuilder<> B(CI);
     Value *MatA = getMatA(CI->getArgOperand(0), CI, B);
     Value *MatB = getMatB(CI->getArgOperand(1), CI, B);
-    Value *MatC = getMatC(CI->getArgOperand(2), CI->getFunction(), B);
+    Value *MatC = getMatC(CI->getArgOperand(2), B);
     CallInst *MulAddCall = createSpirFuncCall(B, CoopMatFn, {MatA, MatB, MatC});
     AccMatMap[CI] = {MulAddCall, 0};
   }
@@ -3445,11 +3365,9 @@ void MatrixMadLowerer::populatePromotedMatPhis() {
       if (!InMat) {
         Value *InVal = Phi->getIncomingValue(i);
         IRBuilder<> InB(InBB->getTerminator());
-        Function *CallerFn = InBB->getParent();
-        InMat =
-            PhiHi ? getPairedMatC(InVal, PhiHi->getIncomingValueForBlock(InBB),
-                                  CallerFn, InB)
-                  : getMatC(InVal, CallerFn, InB);
+        InMat = PhiHi ? getPairedMatC(
+                            InVal, PhiHi->getIncomingValueForBlock(InBB), InB)
+                      : getMatC(InVal, InB);
       }
       MatPhi->addIncoming(InMat, InBB);
     }
@@ -3522,7 +3440,7 @@ void MatrixMadLowerer::replaceExternalUses(Instruction *V) {
                 ? Anchor->getNextNode()
                 : &*EmitBB->getFirstInsertionPt();
         IRBuilder<> StoreB(StoreInsertPt);
-        MatRes = emitStoreMat(AccRef.Mat, EmitBB->getParent(), StoreB);
+        MatRes = emitStoreMat(AccRef.Mat, StoreB);
       }
       IRBuilder<> ConvB(MatRes.InsertAfter->getNextNode());
       ConvVal = emitValFromStoreRes(MatRes, AccRef.RowOffset, ConvB);

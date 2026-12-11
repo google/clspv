@@ -4575,15 +4575,9 @@ SPIRVProducerPassImpl::GenerateClspvInstruction(CallInst *Call,
   case Builtins::kClspvCoopMatLoadC: {
     if (clspv::Option::CoopMatLayout() ==
         clspv::Option::CoopMatLayoutMode::Packed32RowACColB) {
-      auto *MatTy = cast<TargetExtType>(Call->getType());
-      if (MatTy->getTypeParameter(0)->isHalfTy()) {
-        RID = emitCoopMatInsertPackedDwords(
-            MatTy, {getSPIRVValue(Call->getArgOperand(0))});
-      } else {
-        RID = emitCoopMatInsertScalars(MatTy,
-                                       getSPIRVValue(Call->getArgOperand(0)),
-                                       getSPIRVValue(Call->getArgOperand(1)));
-      }
+      RID = emitCoopMatInsertScalars(Call->getType(),
+                                     getSPIRVValue(Call->getArgOperand(0)),
+                                     getSPIRVValue(Call->getArgOperand(1)));
     } else {
       RID = emitCoopMatLoadC(Call);
     }
@@ -4599,7 +4593,6 @@ SPIRVProducerPassImpl::GenerateClspvInstruction(CallInst *Call,
     break;
   }
   case Builtins::kClspvCoopMatMulAddF16:
-  case Builtins::kClspvCoopMatMulAddF16AccF16:
   case Builtins::kClspvCoopMatMulAddI8:
   case Builtins::kClspvCoopMatMulAddU8: {
     SPIRVOperandVec MulAddOps;
@@ -4630,7 +4623,6 @@ void SPIRVProducerPassImpl::ValidateAndConfigureCoopMat() {
            T == Builtins::kClspvCoopMatLoadC ||
            T == Builtins::kClspvCoopMatStore ||
            T == Builtins::kClspvCoopMatMulAddF16 ||
-           T == Builtins::kClspvCoopMatMulAddF16AccF16 ||
            T == Builtins::kClspvCoopMatMulAddI8 ||
            T == Builtins::kClspvCoopMatMulAddI8U8 ||
            T == Builtins::kClspvCoopMatMulAddU8I8 ||
@@ -4698,8 +4690,7 @@ void SPIRVProducerPassImpl::ValidateAndConfigureCoopMat() {
               UsesCoopMatScratch = true;
               CoopMatScratchFuncs.insert(&F);
             }
-            if (BT == Builtins::kClspvCoopMatMulAddF16 ||
-                BT == Builtins::kClspvCoopMatMulAddF16AccF16) {
+            if (BT == Builtins::kClspvCoopMatMulAddF16) {
               UsesCoopMatF16 = true;
             } else if (BT == Builtins::kClspvCoopMatMulAddI8 ||
                        BT == Builtins::kClspvCoopMatMulAddU8) {
@@ -5104,10 +5095,6 @@ SPIRVID SPIRVProducerPassImpl::emitCoopMatLoadC(CallInst *Call) {
   SPIRVID MatTyID = getSPIRVType(MatTy);
   SPIRVID CLoID = getSPIRVValue(Call->getArgOperand(0));
 
-  if (ElemCTy->isHalfTy()) {
-    return emitCoopMatLoadRowMajor16(MatTyID, CLoID);
-  }
-
   ensureCoopMatScratchVar();
 
   Type *Int32Ty = Type::getInt32Ty(module->getContext());
@@ -5173,8 +5160,7 @@ SPIRVID SPIRVProducerPassImpl::emitCoopMatStore(CallInst *Call) {
   SPIRVID BasePtr = emitCoopMatScratchPtr(CoopMatScratchPtrVec4TyID, SubgroupId,
                                           {getSPIRVInt32Constant(0)});
   bool Untyped = Option::UntypedPointerAddressSpace(AddressSpace::Local);
-  bool IsHalf = ElemCTy->isHalfTy();
-  uint32_t Vec4Stride = IsHalf ? 2 : 4;
+  constexpr uint32_t Vec4Stride = 4;
   SPIRVID LayoutID =
       getSPIRVInt32Constant(spv::CooperativeMatrixLayoutRowMajorKHR);
   SPIRVID StrideID =
@@ -5189,35 +5175,13 @@ SPIRVID SPIRVProducerPassImpl::emitCoopMatStore(CallInst *Call) {
 
   emitCoopMatSubgroupBarrier();
 
-  SPIRVID VecOff, CompIdx, HalfIdx;
-  Type *Vec2HalfTy = nullptr;
-  if (IsHalf) {
-    Vec2HalfTy = FixedVectorType::get(ElemCTy, 2);
+  Ops.clear();
+  Ops << Int32Ty << LaneId << getSPIRVInt32Constant(2);
+  SPIRVID VecOff = addSPIRVInst(spv::OpShiftRightLogical, Ops);
 
-    Ops.clear();
-    Ops << Int32Ty << LaneId << getSPIRVInt32Constant(3);
-    VecOff = addSPIRVInst(spv::OpShiftRightLogical, Ops);
-
-    Ops.clear();
-    Ops << Int32Ty << LaneId << getSPIRVInt32Constant(1);
-    SPIRVID LaneDiv2 = addSPIRVInst(spv::OpShiftRightLogical, Ops);
-
-    Ops.clear();
-    Ops << Int32Ty << LaneDiv2 << getSPIRVInt32Constant(3);
-    CompIdx = addSPIRVInst(spv::OpBitwiseAnd, Ops);
-
-    Ops.clear();
-    Ops << Int32Ty << LaneId << getSPIRVInt32Constant(1);
-    HalfIdx = addSPIRVInst(spv::OpBitwiseAnd, Ops);
-  } else {
-    Ops.clear();
-    Ops << Int32Ty << LaneId << getSPIRVInt32Constant(2);
-    VecOff = addSPIRVInst(spv::OpShiftRightLogical, Ops);
-
-    Ops.clear();
-    Ops << Int32Ty << LaneId << getSPIRVInt32Constant(3);
-    CompIdx = addSPIRVInst(spv::OpBitwiseAnd, Ops);
-  }
+  Ops.clear();
+  Ops << Int32Ty << LaneId << getSPIRVInt32Constant(3);
+  SPIRVID CompIdx = addSPIRVInst(spv::OpBitwiseAnd, Ops);
 
   SPIRVID Elems[8];
   for (uint32_t r = 0; r < 8; ++r) {
@@ -5233,15 +5197,7 @@ SPIRVID SPIRVProducerPassImpl::emitCoopMatStore(CallInst *Call) {
     Ops << Int32Ty << Ptr << MemAccess << 4u;
     SPIRVID WordID = addSPIRVInst(spv::OpLoad, Ops);
 
-    if (IsHalf) {
-      Ops.clear();
-      Ops << Vec2HalfTy << WordID;
-      SPIRVID PairHalf = addSPIRVInst(spv::OpBitcast, Ops);
-
-      Ops.clear();
-      Ops << ElemCTy << PairHalf << HalfIdx;
-      Elems[r] = addSPIRVInst(spv::OpVectorExtractDynamic, Ops);
-    } else if (ElemCTy->isFloatTy()) {
+    if (ElemCTy->isFloatTy()) {
       Ops.clear();
       Ops << ElemCTy << WordID;
       Elems[r] = addSPIRVInst(spv::OpBitcast, Ops);

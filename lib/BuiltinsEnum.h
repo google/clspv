@@ -35,7 +35,6 @@ enum BuiltinType : unsigned int {
   kClspvCoopMatLoadC,
   kClspvCoopMatStore,
   kClspvCoopMatMulAddF16,
-  kClspvCoopMatMulAddF16AccF16,
   kClspvCoopMatMulAddI8,
   kClspvCoopMatMulAddI8U8,
   kClspvCoopMatMulAddU8I8,

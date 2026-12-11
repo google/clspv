@@ -1,8 +1,8 @@
-// RUN: clspv %target %s -cl-std=CL2.0 -inline-entry-points -cl-uniform-work-group-size -spv-version=1.3 -vulkan-memory-model -cl-intel-subgroup-matrix-multiply-accumulate -long-vector -coopmat-f16-acc -o %t.spv13.spv
+// RUN: clspv %target %s -cl-std=CL2.0 -inline-entry-points -cl-uniform-work-group-size -spv-version=1.3 -vulkan-memory-model -cl-intel-subgroup-matrix-multiply-accumulate -long-vector -o %t.spv13.spv
 // RUN: spirv-dis -o %t.spv13.spvasm %t.spv13.spv
 // RUN: FileCheck %s < %t.spv13.spvasm
 // RUN: spirv-val --target-env vulkan1.1 %t.spv13.spv
-// RUN: clspv %target %s -cl-std=CL2.0 -inline-entry-points -cl-uniform-work-group-size -spv-version=1.5 -vulkan-memory-model -cl-intel-subgroup-matrix-multiply-accumulate -long-vector -coopmat-f16-acc -o %t.spv15.spv
+// RUN: clspv %target %s -cl-std=CL2.0 -inline-entry-points -cl-uniform-work-group-size -spv-version=1.5 -vulkan-memory-model -cl-intel-subgroup-matrix-multiply-accumulate -long-vector -o %t.spv15.spv
 // RUN: spirv-dis -o %t.spv15.spvasm %t.spv15.spv
 // RUN: FileCheck %s < %t.spv15.spvasm
 // RUN: spirv-val --target-env vulkan1.2 %t.spv15.spv
@@ -19,7 +19,7 @@
 
 // CHECK-DAG: OpCapability CooperativeMatrixKHR
 // CHECK-DAG: OpEntryPoint GLCompute [[fn_pair:%[a-zA-Z0-9_]+]] "test_short4_divergent_load_pairing"
-// CHECK-DAG: OpEntryPoint GLCompute [[fn_epilogue:%[a-zA-Z0-9_]+]] "test_f16acc_divergent_epilogue"
+// CHECK-DAG: OpEntryPoint GLCompute [[fn_epilogue:%[a-zA-Z0-9_]+]] "test_half_acc_divergent_epilogue"
 // CHECK-DAG: OpEntryPoint GLCompute [[fn_diamond:%[a-zA-Z0-9_]+]] "test_uniform_diamond_no_select"
 // CHECK-DAG: OpEntryPoint GLCompute [[fn_div_phi:%[a-zA-Z0-9_]+]] "test_divergent_and_unrelated_phi"
 // CHECK-DAG: OpEntryPoint GLCompute [[fn_switch:%[a-zA-Z0-9_]+]] "test_switch_duplicate_incoming"
@@ -37,7 +37,6 @@
 // CHECK-DAG: [[uint_16:%[a-zA-Z0-9_]+]] = OpConstant [[uint]] 16{{$}}
 // CHECK-DAG: [[uint_512:%[a-zA-Z0-9_]+]] = OpConstant [[uint]] 512{{$}}
 // CHECK-DAG: [[matCF32:%[a-zA-Z0-9_]+]] = OpTypeCooperativeMatrixKHR [[float]] [[uint_3]] [[uint_8]] [[uint_16]] [[uint_2]]
-// CHECK-DAG: [[matCF16:%[a-zA-Z0-9_]+]] = OpTypeCooperativeMatrixKHR [[half]] [[uint_3]] [[uint_8]] [[uint_16]] [[uint_2]]
 // CHECK-NOT: OpSpecConstantOp
 
 // CHECK: [[fn_pair]] = OpFunction
@@ -47,8 +46,8 @@
 // CHECK: OpFunctionEnd
 
 // CHECK: [[fn_epilogue]] = OpFunction
-// CHECK: OpPhi [[matCF16]]
-// CHECK: OpCooperativeMatrixMulAddKHR [[matCF16]]
+// CHECK: OpPhi [[matCF32]]
+// CHECK: OpCooperativeMatrixMulAddKHR [[matCF32]]
 // CHECK: OpCooperativeMatrixStoreKHR
 // CHECK: OpSelectionMerge
 // CHECK: OpBranchConditional
@@ -65,11 +64,9 @@
 // CHECK: OpFunctionEnd
 
 // CHECK: [[fn_div_phi]] = OpFunction
-// CHECK-NOT: OpPhi [[matCF16]]
 // CHECK-NOT: OpPhi [[matCF32]]
-// CHECK: OpCooperativeMatrixMulAddKHR [[matCF16]]
+// CHECK: OpCooperativeMatrixMulAddKHR [[matCF32]]
 // CHECK: OpCooperativeMatrixStoreKHR
-// CHECK-NOT: OpPhi [[matCF16]]
 // CHECK-NOT: OpPhi [[matCF32]]
 // CHECK: OpFunctionEnd
 
@@ -139,7 +136,7 @@ kernel void test_short4_divergent_load_pairing(global const ushort *A0,
 }
 
 __attribute__((reqd_work_group_size(16, 1, 1)))
-kernel void test_f16acc_divergent_epilogue(global const ushort *A,
+kernel void test_half_acc_divergent_epilogue(global const ushort *A,
                                            global const int8 *B,
                                            global half *out,
                                            int K,

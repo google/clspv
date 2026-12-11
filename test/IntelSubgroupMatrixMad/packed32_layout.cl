@@ -1,11 +1,7 @@
 // RUN: clspv %target %s -cl-std=CL2.0 -inline-entry-points -spv-version=1.5 -vulkan-memory-model -cl-intel-subgroup-matrix-multiply-accumulate -coopmat-layout=packed32-row-ac-col-b -long-vector -o %t.spv
 // RUN: spirv-dis -o %t.spvasm %t.spv
-// RUN: FileCheck %s --check-prefixes=CHECK,F32ACC < %t.spvasm
+// RUN: FileCheck %s < %t.spvasm
 // RUN: spirv-val --target-env vulkan1.2 %t.spv
-// RUN: clspv %target %s -cl-std=CL2.0 -inline-entry-points -spv-version=1.5 -vulkan-memory-model -cl-intel-subgroup-matrix-multiply-accumulate -coopmat-layout=packed32-row-ac-col-b -coopmat-f16-acc -long-vector -o %t.f16acc.spv
-// RUN: spirv-dis -o %t.f16acc.spvasm %t.f16acc.spv
-// RUN: FileCheck %s --check-prefixes=CHECK,F16ACC < %t.f16acc.spvasm
-// RUN: spirv-val --target-env vulkan1.2 %t.f16acc.spv
 
 // Verifies direct OpCompositeInsert/OpCompositeExtract lowering under
 // -coopmat-layout=packed32-row-ac-col-b with zero Workgroup scratch, zero
@@ -19,7 +15,7 @@
 // CHECK-DAG: OpString "{{.*}}intel_reqd_sub_group_size(16)"
 // CHECK-DAG: [[uchar:%[a-zA-Z0-9_]+]] = OpTypeInt 8 0
 // CHECK-DAG: [[half:%[a-zA-Z0-9_]+]] = OpTypeFloat 16
-// F32ACC-DAG: [[float:%[a-zA-Z0-9_]+]] = OpTypeFloat 32
+// CHECK-DAG: [[float:%[a-zA-Z0-9_]+]] = OpTypeFloat 32
 // CHECK-DAG: [[uint:%[a-zA-Z0-9_]+]] = OpTypeInt 32 0
 // CHECK-DAG: [[uint_0:%[a-zA-Z0-9_]+]] = OpConstant [[uint]] 0{{$}}
 // CHECK-DAG: [[uint_1:%[a-zA-Z0-9_]+]] = OpConstant [[uint]] 1{{$}}
@@ -30,8 +26,7 @@
 // CHECK-DAG: [[uint_32:%[a-zA-Z0-9_]+]] = OpConstant [[uint]] 32{{$}}
 // CHECK-DAG: [[matAF16:%[a-zA-Z0-9_]+]] = OpTypeCooperativeMatrixKHR [[half]] [[uint_3]] [[uint_8]] [[uint_16]] [[uint_0]]
 // CHECK-DAG: [[matBF16:%[a-zA-Z0-9_]+]] = OpTypeCooperativeMatrixKHR [[half]] [[uint_3]] [[uint_16]] [[uint_16]] [[uint_1]]
-// F32ACC-DAG: [[matCF32:%[a-zA-Z0-9_]+]] = OpTypeCooperativeMatrixKHR [[float]] [[uint_3]] [[uint_8]] [[uint_16]] [[uint_2]]
-// F16ACC-DAG: [[matCF16:%[a-zA-Z0-9_]+]] = OpTypeCooperativeMatrixKHR [[half]] [[uint_3]] [[uint_8]] [[uint_16]] [[uint_2]]
+// CHECK-DAG: [[matCF32:%[a-zA-Z0-9_]+]] = OpTypeCooperativeMatrixKHR [[float]] [[uint_3]] [[uint_8]] [[uint_16]] [[uint_2]]
 // CHECK-DAG: [[matAI8:%[a-zA-Z0-9_]+]] = OpTypeCooperativeMatrixKHR [[uchar]] [[uint_3]] [[uint_8]] [[uint_32]] [[uint_0]]
 // CHECK-DAG: [[matBI8:%[a-zA-Z0-9_]+]] = OpTypeCooperativeMatrixKHR [[uchar]] [[uint_3]] [[uint_32]] [[uint_16]] [[uint_1]]
 // CHECK-DAG: [[matCI32:%[a-zA-Z0-9_]+]] = OpTypeCooperativeMatrixKHR [[uint]] [[uint_3]] [[uint_8]] [[uint_16]] [[uint_2]]
@@ -41,15 +36,13 @@
 // CHECK-NOT: OpCooperativeMatrixLoadKHR
 // CHECK-NOT: OpCooperativeMatrixStoreKHR
 // CHECK-NOT: OpControlBarrier
+// CHECK-NOT: OpGroupNonUniformShuffle
 
 // CHECK: OpFunction
 // CHECK: OpCompositeInsert [[matAF16]]
 // CHECK: OpCompositeInsert [[matBF16]]
-// F32ACC: OpCooperativeMatrixMulAddKHR [[matCF32]]
-// F16ACC: OpCooperativeMatrixMulAddKHR [[matCF16]]
-// F32ACC: OpCompositeExtract [[float]]
-// F16ACC: OpCompositeExtract [[half]]
-// F16ACC: OpGroupNonUniformShuffle
+// CHECK: OpCooperativeMatrixMulAddKHR [[matCF32]]
+// CHECK: OpCompositeExtract [[float]]
 // CHECK: OpFunctionEnd
 
 // CHECK: OpFunction

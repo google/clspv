@@ -532,15 +532,6 @@ static llvm::cl::opt<bool> subgroup_uniform_control_flow(
     llvm::cl::desc(
         "Enable SPV_KHR_subgroup_uniform_control_flow for kernels."));
 
-static llvm::cl::opt<bool> coopmat_f16_acc(
-    "coopmat-f16-acc", llvm::cl::init(false),
-    llvm::cl::desc(
-        "Use native fp16 accumulator for fp16 cooperative matrix "
-        "multiply-accumulate when result/accumulator type is half. When "
-        "disabled, half accumulators use fp32 cooperative matrices and retain "
-        "fp32 intermediates across chained calls and promoted loop PHIs, "
-        "rounding to half at external uses."));
-
 static llvm::cl::opt<clspv::Option::CoopMatLayoutMode> coopmat_layout(
     "coopmat-layout",
     llvm::cl::init(clspv::Option::CoopMatLayoutMode::Portable),
@@ -783,8 +774,6 @@ bool IntelSubgroupMatrixMultiplyAccumulate() {
 }
 
 bool SubgroupUniformControlFlow() { return subgroup_uniform_control_flow; }
-
-bool CoopMatF16Acc() { return coopmat_f16_acc; }
 
 CoopMatLayoutMode CoopMatLayout() { return coopmat_layout; }
 

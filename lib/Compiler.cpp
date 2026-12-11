@@ -1172,12 +1172,6 @@ int ParseOptions(const int argc, const char *const argv[]) {
     return -1;
   }
 
-  if (clspv::Option::CoopMatF16Acc() && !clspv::Option::FP16()) {
-    llvm::errs()
-        << "error: Cannot use -coopmat-f16-acc if fp16 is not supported\n";
-    return -1;
-  }
-
   if (clspv::Option::SupportsFmaKHR(32) &&
       (clspv::Option::SupportsFmaKHR(16) || !clspv::Option::FP16()) &&
       (clspv::Option::SupportsFmaKHR(64) || !clspv::Option::FP64())) {

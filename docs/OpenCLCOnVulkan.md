@@ -963,9 +963,7 @@ builtins using portable `SPV_KHR_cooperative_matrix`
   The generated SPIR-V requires `VulkanMemoryModel`, `CooperativeMatrixKHR`,
   `GroupNonUniform`, and `GroupNonUniformShuffle` (plus `Float16` or `Int8` as
   used).
-- The `-coopmat-f16-acc` option (requires FP16 support) keeps `halfN`
-  accumulators in native 8x16 FP16 cooperative matrix registers end-to-end.
-  When `-coopmat-f16-acc` is disabled (the default), `halfN` accumulators are
+- For `intel_sub_group_f16_f16_matrix_mad_k16`, `halfN` accumulators are
   promoted to FP32 cooperative matrices and retain FP32 intermediate precision
   across chained `matrix_mad` calls and promoted loop PHIs, rounding back to
   `half` only when materialized for external uses.
