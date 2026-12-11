@@ -352,9 +352,6 @@ bool IntelSubgroupMatrixMultiplyAccumulate();
 // Returns true if SPV_KHR_subgroup_uniform_control_flow is enabled
 bool SubgroupUniformControlFlow();
 
-// Returns true if native fp16 cooperative matrix accumulation is enabled
-bool CoopMatF16Acc();
-
 // Lowering layout mode for SPV_KHR_cooperative_matrix used by
 // cl_intel_subgroup_matrix_multiply_accumulate.
 enum class CoopMatLayoutMode : uint32_t {

@@ -1,11 +1,7 @@
 // RUN: clspv %target %s -cl-std=CL2.0 -inline-entry-points -spv-version=1.5 -vulkan-memory-model -cl-intel-subgroup-matrix-multiply-accumulate -long-vector -o %t.spv
 // RUN: spirv-dis -o %t.spvasm %t.spv
-// RUN: FileCheck %s --check-prefixes=CHECK,F32ACC < %t.spvasm
+// RUN: FileCheck %s < %t.spvasm
 // RUN: spirv-val --target-env vulkan1.2 %t.spv
-// RUN: clspv %target %s -cl-std=CL2.0 -inline-entry-points -spv-version=1.5 -vulkan-memory-model -cl-intel-subgroup-matrix-multiply-accumulate -long-vector -coopmat-f16-acc -o %t.f16acc.spv
-// RUN: spirv-dis -o %t.f16acc.spvasm %t.f16acc.spv
-// RUN: FileCheck %s --check-prefixes=CHECK,F16ACC < %t.f16acc.spvasm
-// RUN: spirv-val --target-env vulkan1.2 %t.f16acc.spv
 
 // CHECK-DAG: OpCapability CooperativeMatrixKHR
 // CHECK-DAG: OpCapability Float16
@@ -26,24 +22,15 @@
 // CHECK-DAG: [[matA:%[a-zA-Z0-9_]+]] = OpTypeCooperativeMatrixKHR [[half]] [[uint_3]] [[uint_8]] [[uint_16]] [[uint_0]]
 // CHECK-DAG: [[matB:%[a-zA-Z0-9_]+]] = OpTypeCooperativeMatrixKHR [[half]] [[uint_3]] [[uint_16]] [[uint_16]] [[uint_1]]
 // CHECK-DAG: [[matCF32:%[a-zA-Z0-9_]+]] = OpTypeCooperativeMatrixKHR [[float]] [[uint_3]] [[uint_8]] [[uint_16]] [[uint_2]]
-// F16ACC-DAG: [[matCF16:%[a-zA-Z0-9_]+]] = OpTypeCooperativeMatrixKHR [[half]] [[uint_3]] [[uint_8]] [[uint_16]] [[uint_2]]
 // CHECK-DAG: OpSpecConstantOp [[uint]] ShiftRightLogical
 // CHECK: OpFunction
 // CHECK-NOT: OpCompositeInsert [[matA]]
 // CHECK-NOT: OpCompositeInsert [[matB]]
 // CHECK-NOT: OpCompositeInsert [[matCF32]]
-// F16ACC-NOT: OpCompositeInsert [[matCF16]]
-// F16ACC-NOT: OpFConvert [[matCF32]]
-// F16ACC-NOT: OpFConvert [[matCF16]]
 // CHECK: OpCooperativeMatrixLoadKHR [[matA]]
 // CHECK: OpCooperativeMatrixLoadKHR [[matB]]
-// F32ACC: OpCooperativeMatrixMulAddKHR [[matCF32]]
-// F16ACC: OpCooperativeMatrixMulAddKHR [[matCF16]]
+// CHECK: OpCooperativeMatrixMulAddKHR [[matCF32]]
 // CHECK: OpCooperativeMatrixStoreKHR
-// F16ACC: OpCooperativeMatrixLoadKHR [[matCF16]]
-// F16ACC: OpCooperativeMatrixMulAddKHR [[matCF16]]
-// F16ACC-NOT: OpFConvert [[matCF32]]
-// F16ACC-NOT: OpFConvert [[matCF16]]
 
 #pragma OPENCL EXTENSION cl_khr_fp16 : enable
 #pragma OPENCL EXTENSION cl_khr_subgroups : enable
