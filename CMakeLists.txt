@@ -116,6 +116,27 @@ if (${EXTERNAL_LLVM})
   if (NOT DEFINED CLSPV_EXTERNAL_LIBCLC_DIR)
     message(FATAL_ERROR "External LLVM requires CLSPV_EXTERNAL_LIBCLC_DIR to be specified")
   endif()
+
+  # LLVM writes its CMake package files to lib${LLVM_LIBDIR_SUFFIX}/cmake, also
+  # in a build tree, e.g. lib64/cmake when built with LLVM_LIBDIR_SUFFIX=64.
+  # Search for them instead of assuming lib/cmake. Both directories can also be
+  # given directly with CLSPV_LLVM_CMAKE_DIR and CLSPV_CLANG_CMAKE_DIR.
+  find_path(CLSPV_LLVM_CMAKE_DIR LLVMConfig.cmake
+    PATHS ${CLSPV_LLVM_BINARY_DIR}
+    PATH_SUFFIXES lib${LLVM_LIBDIR_SUFFIX}/cmake/llvm lib/cmake/llvm lib64/cmake/llvm
+    NO_DEFAULT_PATH)
+  if (NOT CLSPV_LLVM_CMAKE_DIR)
+    message(FATAL_ERROR "Could not find LLVMConfig.cmake in ${CLSPV_LLVM_BINARY_DIR}, "
+                        "specify its directory with CLSPV_LLVM_CMAKE_DIR")
+  endif()
+  find_path(CLSPV_CLANG_CMAKE_DIR ClangConfig.cmake
+    PATHS ${CLSPV_LLVM_BINARY_DIR}
+    PATH_SUFFIXES lib${LLVM_LIBDIR_SUFFIX}/cmake/clang lib/cmake/clang lib64/cmake/clang
+    NO_DEFAULT_PATH)
+  if (NOT CLSPV_CLANG_CMAKE_DIR)
+    message(FATAL_ERROR "Could not find ClangConfig.cmake in ${CLSPV_LLVM_BINARY_DIR}, "
+                        "specify its directory with CLSPV_CLANG_CMAKE_DIR")
+  endif()
 else()
   # Setup to use the LLVM monorepo.
   if (NOT DEFINED CLSPV_LLVM_SOURCE_DIR)

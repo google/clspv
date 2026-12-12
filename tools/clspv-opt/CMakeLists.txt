@@ -44,8 +44,8 @@ target_include_directories(clspv-opt PRIVATE ${CLSPV_INCLUDE_DIRS})
 target_include_directories(clspv-opt PRIVATE ${LLVM_INCLUDE_DIRS})
 target_include_directories(clspv-opt PRIVATE ${CLSPV_LLVM_SOURCE_DIR}/tools/opt)
 
-if(${EXTERNAL_LLVM} EQUAL 1)
-  include(${CLSPV_LLVM_BINARY_DIR}/lib/cmake/llvm/LLVMConfig.cmake)
+if(EXTERNAL_LLVM)
+  include(${CLSPV_LLVM_CMAKE_DIR}/LLVMConfig.cmake)
   llvm_map_components_to_libnames(CLSPV_LLVM_LINKS ${CLSPV_LLVM_COMPONENTS})
 endif()
 

@@ -27,7 +27,7 @@ if (CMAKE_GENERATOR MATCHES "Visual Studio")
 endif()
 
 set(CLSPV_TEST_DEPENDS clspv clspv-reflection spirv-as spirv-dis spirv-val spirv-opt llvm-dis)
-if (NOT ${EXTERNAL_LLVM} EQUAL 1)
+if (NOT EXTERNAL_LLVM)
   set(CLSPV_TEST_DEPENDS ${CLSPV_TEST_DEPENDS} FileCheck not)
 endif()
 

@@ -147,12 +147,12 @@ set(CLSPV_LLVM_COMPONENTS
   LLVMipo
 )
 
-if(${EXTERNAL_LLVM} EQUAL 1)
-  include(${CLSPV_LLVM_BINARY_DIR}/lib/cmake/llvm/LLVMConfig.cmake)
+if(EXTERNAL_LLVM)
+  include(${CLSPV_LLVM_CMAKE_DIR}/LLVMConfig.cmake)
 
   llvm_map_components_to_libnames(CLSPV_LLVM_LINKS ${CLSPV_LLVM_COMPONENTS})
 
-  include(${CLSPV_LLVM_BINARY_DIR}/lib/cmake/clang/ClangConfig.cmake)
+  include(${CLSPV_CLANG_CMAKE_DIR}/ClangConfig.cmake)
 endif()
 
 # clspv_c_strings, clspv_glsl, and clspv_reflection are used by SPIRVProducerPass.cpp.
