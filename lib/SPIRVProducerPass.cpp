@@ -9160,9 +9160,23 @@ SPIRVProducerPassImpl::getCooperativeMatrixType(TargetExtType *CoopMatTy) {
   // Note: the result is cached by getSPIRVType's TypeMap; this function must
   // not be called directly except through getSPIRVType.
 
-  // SPV_KHR_cooperative_matrix requires VulkanMemoryModel capability.
   addCapability(spv::CapabilityCooperativeMatrixKHR);
-  addCapability(spv::CapabilityVulkanMemoryModel);
+
+  // SPV_KHR_cooperative_matrix requires the Vulkan memory model: the
+  // CooperativeMatrixKHR capability depends on VulkanMemoryModel, so a
+  // module using cooperative matrices cannot be validated without it.
+  if (!clspv::Option::VulkanMemoryModel()) {
+    std::string err_msg =
+        "error: cooperative matrix requires the Vulkan memory model; "
+        "re-run with -vulkan-memory-model\n";
+    if (OutputLog) {
+      OutputLog->append(err_msg);
+    } else {
+      errs() << err_msg;
+    }
+    HasError = true;
+    return SPIRVID();
+  }
 
   Type *ElemTy = CoopMatTy->getTypeParameter(0);
   uint32_t Scope = CoopMatTy->getIntParameter(0);
