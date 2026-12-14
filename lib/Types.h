@@ -61,9 +61,10 @@ llvm::Type *InferType(llvm::Value *v, llvm::LLVMContext &context,
 
 // Returns the inferred pointee type expected by |call| for its pointer
 // argument at index |operand|, or nullptr if unknown. |cache| must not be null.
-llvm::Type *InferCallArgType(llvm::CallInst *call, unsigned operand,
-                             llvm::LLVMContext &context,
-                             llvm::DenseMap<llvm::Value *, llvm::Type *> *cache);
+llvm::Type *
+InferCallArgType(llvm::CallInst *call, unsigned operand,
+                 llvm::LLVMContext &context,
+                 llvm::DenseMap<llvm::Value *, llvm::Type *> *cache);
 
 // Returns true if the given type is descriptor resource.
 // Slight nuance with physical storage buffers.

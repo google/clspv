@@ -1588,9 +1588,9 @@ bool IsByteArrayTy(Type *Ty) {
 void RewriteSingleIndexGEPIntoArray(GetElementPtrInst *GEP, Type *ArrTy) {
   assert(GEP != nullptr && GEP->getNumIndices() == 1);
   auto *Zero = ConstantInt::get(Type::getInt32Ty(GEP->getContext()), 0);
-  auto *NewGEP = GetElementPtrInst::Create(
-      ArrTy, GEP->getPointerOperand(), {Zero, GEP->getOperand(1)}, "",
-      GEP->getIterator());
+  auto *NewGEP = GetElementPtrInst::Create(ArrTy, GEP->getPointerOperand(),
+                                           {Zero, GEP->getOperand(1)}, "",
+                                           GEP->getIterator());
   NewGEP->setIsInBounds(GEP->isInBounds());
   GEP->replaceAllUsesWith(NewGEP);
   GEP->eraseFromParent();

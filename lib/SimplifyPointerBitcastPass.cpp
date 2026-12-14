@@ -1044,8 +1044,8 @@ bool clspv::SimplifyPointerBitcastPass::runOnUpgradeableConstantCasts(
         !clspv::Option::Std430UniformBufferLayout() &&
         !clspv::Option::RelaxedUniformBufferLayout() &&
         !isa<GlobalVariable>(getUnderlyingObject(gep->getPointerOperand())) &&
-        !clspv::IsRehomedPrivatePointer(gep) &&
-        IsByteArrayTy(source_ty) && (SizeInBits(DL, source_ty) % 128) == 0 &&
+        !clspv::IsRehomedPrivatePointer(gep) && IsByteArrayTy(source_ty) &&
+        (SizeInBits(DL, source_ty) % 128) == 0 &&
         SizeInBits(DL, dest_ty) < 128) {
       Type *Vec4Ty = FixedVectorType::get(Type::getInt32Ty(M.getContext()), 4);
       uint64_t NumVecs = SizeInBits(DL, source_ty) / 128;
