@@ -4,14 +4,15 @@
 // RUN: FileCheck %s < %t.spvasm
 
 // CHECK: [[uint:%[^ ]+]] = OpTypeInt 32 0
-// CHECK: [[runtime:%[^ ]+]] = OpTypeRuntimeArray [[uint]]
+// CHECK: [[v4uint:%[^ ]+]] = OpTypeVector [[uint]] 4
+// CHECK: [[runtime:%[^ ]+]] = OpTypeRuntimeArray [[v4uint]]
 // CHECK: [[struct:%[^ ]+]] = OpTypeStruct [[runtime]]
 // CHECK: [[ptr:%[^ ]+]] = OpTypePointer StorageBuffer [[struct]]
-// CHECK: [[uint_ptr:%[^ ]+]] = OpTypePointer StorageBuffer [[uint]]
+// CHECK: [[v4uint_ptr:%[^ ]+]] = OpTypePointer StorageBuffer [[v4uint]]
 // CHECK: [[var:%[^ ]+]] = OpVariable [[ptr]] StorageBuffer
-// CHECK: [[gep:%[^ ]+]] = OpAccessChain [[uint_ptr]] [[var]]
-// CHECK: [[phi:%[^ ]+]] = OpPhi [[uint_ptr]] [[gep]] [[label:%[^ ]+]] [[gep2:%[^ ]+]] [[label2:%[^ ]+]]
-// CHECK: [[gep2]] = OpPtrAccessChain [[uint_ptr]] [[phi]]
+// CHECK: [[gep:%[^ ]+]] = OpAccessChain [[v4uint_ptr]] [[var]]
+// CHECK: [[phi:%[^ ]+]] = OpPhi [[v4uint_ptr]] [[gep]] [[label:%[^ ]+]] [[gep2:%[^ ]+]] [[label2:%[^ ]+]]
+// CHECK: [[gep2]] = OpPtrAccessChain [[v4uint_ptr]] [[phi]]
 
 
 void kernel foo(__global uint* buf, uint cst) {

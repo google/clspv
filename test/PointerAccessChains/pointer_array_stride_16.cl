@@ -20,10 +20,9 @@ kernel void foo(global float* out, global struct B* in, int n, int x) {
   *out = bar(&in[x].a[1], n)[0];
 }
 
-// CHECK-DAG: OpDecorate [[array_struct_A:%[a-zA-Z0-9_]+]] ArrayStride 16
-// CHECK-DAG: OpDecorate [[ptr_struct_A:%[a-zA-Z0-9_]+]] ArrayStride 16
+// CHECK-DAG: OpDecorate [[rta_float4:%[a-zA-Z0-9_]+]] ArrayStride 16
+// CHECK-DAG: OpDecorate [[ptr_float4:%[a-zA-Z0-9_]+]] ArrayStride 16
 // CHECK-DAG: [[float:%[a-zA-Z0-9_]+]] = OpTypeFloat 32
 // CHECK-DAG: [[float4:%[a-zA-Z0-9_]+]] = OpTypeVector [[float]] 4
-// CHECK-DAG: [[struct_A:%[a-zA-Z0-9_]+]] = OpTypeStruct [[float4]]
-// CHECK-DAG: [[array_struct_A:%[a-zA-Z0-9_]+]] = OpTypeArray [[struct_A]]
-// CHECK-DAG: [[ptr_struct_A:%[a-zA-Z0-9_]+]] = OpTypePointer StorageBuffer [[struct_A]]
+// CHECK-DAG: [[rta_float4]] = OpTypeRuntimeArray [[float4]]
+// CHECK-DAG: [[ptr_float4]] = OpTypePointer StorageBuffer [[float4]]

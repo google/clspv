@@ -102,6 +102,14 @@ GetIdxsForTyFromOffset(const DataLayout &DataLayout, IRBuilder<> &Builder,
                        size_t SmallerBitWidths, Value *Src);
 
 bool IsGVConstantGEP(GetElementPtrInst *GEP);
+
+// Returns true if |Ty| is a non-empty array of i8 (i.e. [N x i8] with N > 0).
+bool IsByteArrayTy(Type *Ty);
+
+// Rewrites a single-index GEP |GEP| into a two-index GEP into |ArrTy| with a
+// leading zero index, preserving the inbounds flag, replacing all uses, and
+// erasing |GEP|.
+void RewriteSingleIndexGEPIntoArray(GetElementPtrInst *GEP, Type *ArrTy);
 } // namespace BitcastUtils
 
 #endif // _CLSPV_LIB_BITCAST_UTILS_PASS_H

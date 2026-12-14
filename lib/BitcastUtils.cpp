@@ -1577,4 +1577,23 @@ bool IsGVConstantGEP(GetElementPtrInst *GEP) {
          GEP->hasAllConstantIndices();
 }
 
+bool IsByteArrayTy(Type *Ty) {
+  if (auto *ArrTy = dyn_cast_or_null<ArrayType>(Ty)) {
+    return ArrTy->getNumElements() > 0 &&
+           ArrTy->getElementType()->isIntegerTy(8);
+  }
+  return false;
+}
+
+void RewriteSingleIndexGEPIntoArray(GetElementPtrInst *GEP, Type *ArrTy) {
+  assert(GEP != nullptr && GEP->getNumIndices() == 1);
+  auto *Zero = ConstantInt::get(Type::getInt32Ty(GEP->getContext()), 0);
+  auto *NewGEP = GetElementPtrInst::Create(ArrTy, GEP->getPointerOperand(),
+                                           {Zero, GEP->getOperand(1)}, "",
+                                           GEP->getIterator());
+  NewGEP->setIsInBounds(GEP->isInBounds());
+  GEP->replaceAllUsesWith(NewGEP);
+  GEP->eraseFromParent();
+}
+
 } // namespace BitcastUtils

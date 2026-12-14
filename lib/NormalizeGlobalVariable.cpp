@@ -19,9 +19,9 @@
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Module.h"
-#include "llvm/IR/Operator.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include "BitcastUtils.h"
 #include "Constants.h"
 #include "clspv/AddressSpace.h"
 #include "clspv/Option.h"
@@ -202,13 +202,32 @@ void NormalizeVariableUsers(GlobalVariable *GV) {
   SmallVector<User *, 8> users(GV->users());
   DenseMap<Type *, GlobalVariable *> reuse;
   for (auto *user : users) {
-    auto *gep = dyn_cast<GEPOperator>(user);
+    // ConstantExpr users cannot be updated with replaceUsesOfWith. They are
+    // expanded into instructions by SimplifyPointerBitcastPass.
+    auto *gep = dyn_cast<GetElementPtrInst>(user);
     if (!gep)
       continue;
 
     Type *to_type = gep->getSourceElementType();
     Type *stop_ty = nullptr;
     Type *gv_contained_ty = SoleContainedType(GV->getValueType());
+    bool rewrite_byte_gep = false;
+    if (gv_contained_ty && GV->getValueType()->isStructTy() &&
+        gep->getNumIndices() == 1 &&
+        (to_type->isIntegerTy(8) || BitcastUtils::IsByteArrayTy(to_type))) {
+      const auto &DL = GV->getParent()->getDataLayout();
+      uint64_t elem = DL.getTypeAllocSize(gv_contained_ty);
+      uint64_t total = DL.getTypeStoreSize(GV->getValueType());
+      uint64_t stride = DL.getTypeAllocSize(to_type);
+      if (elem && stride && total && (stride % elem) == 0 &&
+          (total % stride) == 0) {
+        Type *inner = stride == elem
+                          ? gv_contained_ty
+                          : ArrayType::get(gv_contained_ty, stride / elem);
+        to_type = ArrayType::get(inner, total / stride);
+        rewrite_byte_gep = true;
+      }
+    }
     if (!gv_contained_ty && to_type) {
       Type *target_ele_ty = to_type;
       while (auto *arr_ty = dyn_cast<ArrayType>(target_ele_ty)) {
@@ -229,6 +248,9 @@ void NormalizeVariableUsers(GlobalVariable *GV) {
       user->replaceUsesOfWith(GV, reuse[to_type]);
     } else if (to_type) {
       reuse[to_type] = NormalizeVariable(GV, user, to_type, stop_ty);
+    }
+    if (rewrite_byte_gep) {
+      BitcastUtils::RewriteSingleIndexGEPIntoArray(gep, to_type);
     }
   }
 
