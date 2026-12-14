@@ -1,9 +1,10 @@
-// RUN: clspv %target %s -o %t.spv -int8 --spv-version=1.6
+// RUN: clspv %target %s -o %t.spv -int8 -vulkan-memory-model --spv-version=1.6
 // RUN: spirv-dis -o %t2.spvasm %t.spv
 // RUN: spirv-val --target-env vulkan1.3 %t.spv
 // RUN: FileCheck %s < %t2.spvasm
 
 // CHECK-DAG: OpCapability CooperativeMatrixKHR{{$}}
+// CHECK-DAG: OpCapability VulkanMemoryModel{{$}}
 // CHECK-DAG: OpExtension "SPV_KHR_cooperative_matrix"
 
 // CHECK-DAG: [[uint:%[^ ]+]] = OpTypeInt 32 0
@@ -17,11 +18,11 @@
 
 // CHECK: OpCooperativeMatrixStoreKHR
 
-typedef uchar __attribute__((coop_mat(CLK_COOPERATIVE_MATRIX_SCOPE_SUBGROUP, 16, 16,
+typedef uchar __attribute__((coop_mat(memory_scope_sub_group, 16, 16,
                                       CLK_COOPERATIVE_MATRIX_A))) mat_a_t;
-typedef uchar __attribute__((coop_mat(CLK_COOPERATIVE_MATRIX_SCOPE_SUBGROUP, 16, 16,
+typedef uchar __attribute__((coop_mat(memory_scope_sub_group, 16, 16,
                                       CLK_COOPERATIVE_MATRIX_B))) mat_b_t;
-typedef int __attribute__((coop_mat(CLK_COOPERATIVE_MATRIX_SCOPE_SUBGROUP, 16, 16,
+typedef int __attribute__((coop_mat(memory_scope_sub_group, 16, 16,
                                     CLK_COOPERATIVE_MATRIX_ACCUMULATOR))) mat_acc_t;
 
 kernel void matmul_u8(global uchar *a_buf,
@@ -37,9 +38,9 @@ kernel void matmul_u8(global uchar *a_buf,
   mat_acc_t c;
   mat_acc_t d;
 
-  c = coop_mat_load(c_buf, CLK_COOPERATIVE_MATRIX_LAYOUT_ROW_MAJOR, c_stride);
-  a = coop_mat_load(a_buf, CLK_COOPERATIVE_MATRIX_LAYOUT_ROW_MAJOR, a_stride);
-  b = coop_mat_load(b_buf, CLK_COOPERATIVE_MATRIX_LAYOUT_ROW_MAJOR, b_stride);
+  c = coop_mat_load(c_buf, c, CLK_COOPERATIVE_MATRIX_LAYOUT_ROW_MAJOR, c_stride);
+  a = coop_mat_load(a_buf, a, CLK_COOPERATIVE_MATRIX_LAYOUT_ROW_MAJOR, a_stride);
+  b = coop_mat_load(b_buf, b, CLK_COOPERATIVE_MATRIX_LAYOUT_ROW_MAJOR, b_stride);
 
   d = coop_mat_mulAdd(a, b, c);
 

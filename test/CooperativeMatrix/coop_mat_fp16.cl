@@ -1,4 +1,4 @@
-// RUN: clspv %target %s -o %t.spv --spv-version=1.6
+// RUN: clspv %target %s -o %t.spv -vulkan-memory-model --spv-version=1.6
 // RUN: spirv-dis -o %t2.spvasm %t.spv
 // RUN: spirv-val --target-env vulkan1.3 %t.spv
 // RUN: FileCheck %s < %t2.spvasm
@@ -22,13 +22,13 @@
 #define TILE_K 16
 
 typedef half
-    __attribute__((coop_mat(CLK_COOPERATIVE_MATRIX_SCOPE_SUBGROUP, TILE_M,
+    __attribute__((coop_mat(memory_scope_sub_group, TILE_M,
                             TILE_K, CLK_COOPERATIVE_MATRIX_A))) mat_a_t;
 typedef half
-    __attribute__((coop_mat(CLK_COOPERATIVE_MATRIX_SCOPE_SUBGROUP, TILE_K,
+    __attribute__((coop_mat(memory_scope_sub_group, TILE_K,
                             TILE_N, CLK_COOPERATIVE_MATRIX_B))) mat_b_t;
 typedef float __attribute__((
-    coop_mat(CLK_COOPERATIVE_MATRIX_SCOPE_SUBGROUP, TILE_M, TILE_N,
+    coop_mat(memory_scope_sub_group, TILE_M, TILE_N,
              CLK_COOPERATIVE_MATRIX_ACCUMULATOR))) mat_acc_t;
 
 kernel void matmul_fp16(global half *a_buf, global half *b_buf,
@@ -38,10 +38,10 @@ kernel void matmul_fp16(global half *a_buf, global half *b_buf,
   mat_b_t b;
   mat_acc_t c;
 
-  c = coop_mat_init(0.0f);
+  c = coop_mat_init(c, 0.0f);
 
-  a = coop_mat_load(a_buf, CLK_COOPERATIVE_MATRIX_LAYOUT_ROW_MAJOR, a_stride);
-  b = coop_mat_load(b_buf, CLK_COOPERATIVE_MATRIX_LAYOUT_ROW_MAJOR, b_stride);
+  a = coop_mat_load(a_buf, a, CLK_COOPERATIVE_MATRIX_LAYOUT_ROW_MAJOR, a_stride);
+  b = coop_mat_load(b_buf, b, CLK_COOPERATIVE_MATRIX_LAYOUT_ROW_MAJOR, b_stride);
 
   c = coop_mat_mulAdd(a, b, c);
 

@@ -168,7 +168,7 @@ Type *InferUserType(User *user, bool &isPointerTy, unsigned operand,
       break;
     }
     case clspv::Builtins::kCoopMatLoad: {
-      // coop_mat_load(ptr, layout, stride) -> matrix
+      // coop_mat_load(ptr, matrix, layout, stride) -> matrix
       if (auto *ElemTy = GetCoopMatrixElementType(call->getType())) {
         return ElemTy;
       }
@@ -920,9 +920,6 @@ bool clspv::IsWriteOnlyImageType(llvm::Type *type) {
 }
 
 bool clspv::IsCooperativeMatrixType(llvm::Type *type) {
-  if (!type)
-    return false;
-
   // Check for spirv.CooperativeMatrixKHR TargetExtType.
   if (auto *ext_ty = dyn_cast<TargetExtType>(type)) {
     if (ext_ty->getName() == "spirv.CooperativeMatrixKHR")

@@ -1,9 +1,10 @@
-// RUN: clspv %target %s -o %t.spv --spv-version=1.6
+// RUN: clspv %target %s -o %t.spv -vulkan-memory-model --spv-version=1.6
 // RUN: spirv-dis -o %t2.spvasm %t.spv
 // RUN: spirv-val --target-env vulkan1.3 %t.spv
 // RUN: FileCheck %s < %t2.spvasm
 
 // CHECK-DAG: OpCapability CooperativeMatrixKHR{{$}}
+// CHECK-DAG: OpCapability VulkanMemoryModel{{$}}
 // CHECK-DAG: OpExtension "SPV_KHR_cooperative_matrix"
 
 // CHECK-DAG: [[uint:%[^ ]+]] = OpTypeInt 32 0
@@ -19,7 +20,7 @@
 // CHECK: OpFMul [[acc_ty]]
 // CHECK: OpFDiv [[acc_ty]]
 
-typedef float __attribute__((coop_mat(CLK_COOPERATIVE_MATRIX_SCOPE_SUBGROUP, 16, 16,
+typedef float __attribute__((coop_mat(memory_scope_sub_group, 16, 16,
                                       CLK_COOPERATIVE_MATRIX_ACCUMULATOR))) mat_acc_t;
 
 kernel void elementwise(global float *lhs_buf, global float *rhs_buf,
@@ -28,8 +29,8 @@ kernel void elementwise(global float *lhs_buf, global float *rhs_buf,
   mat_acc_t rhs;
   mat_acc_t res;
 
-  lhs = coop_mat_load(lhs_buf, CLK_COOPERATIVE_MATRIX_LAYOUT_ROW_MAJOR, 16);
-  rhs = coop_mat_load(rhs_buf, CLK_COOPERATIVE_MATRIX_LAYOUT_ROW_MAJOR, 16);
+  lhs = coop_mat_load(lhs_buf, lhs, CLK_COOPERATIVE_MATRIX_LAYOUT_ROW_MAJOR, 16);
+  rhs = coop_mat_load(rhs_buf, rhs, CLK_COOPERATIVE_MATRIX_LAYOUT_ROW_MAJOR, 16);
 
   res = lhs + rhs;
   res = res - rhs;

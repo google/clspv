@@ -1,9 +1,10 @@
-// RUN: clspv %target %s -o %t.spv --spv-version=1.6
+// RUN: clspv %target %s -o %t.spv -vulkan-memory-model --spv-version=1.6
 // RUN: spirv-dis -o %t2.spvasm %t.spv
 // RUN: spirv-val --target-env vulkan1.3 %t.spv
 // RUN: FileCheck %s < %t2.spvasm
 
 // CHECK-DAG: OpCapability CooperativeMatrixKHR{{$}}
+// CHECK-DAG: OpCapability VulkanMemoryModel{{$}}
 // CHECK-DAG: OpExtension "SPV_KHR_cooperative_matrix"
 
 // Type Definitions
@@ -18,11 +19,11 @@
 // Length Instruction
 // CHECK: OpCooperativeMatrixLengthKHR [[uint]] [[acc_ty]]
 
-typedef float __attribute__((coop_mat(CLK_COOPERATIVE_MATRIX_SCOPE_SUBGROUP, 16, 16,
+typedef float __attribute__((coop_mat(memory_scope_sub_group, 16, 16,
                                       CLK_COOPERATIVE_MATRIX_ACCUMULATOR))) mat_acc_t;
 
 kernel void components(global uint *dst_buf) {
   mat_acc_t acc;
-  acc = coop_mat_init(0.0f);
+  acc = coop_mat_init(acc, 0.0f);
   dst_buf[0] = coop_mat_length(acc);
 }

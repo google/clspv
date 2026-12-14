@@ -1,9 +1,10 @@
-// RUN: clspv %target %s -o %t.spv -int8 --spv-version=1.6
+// RUN: clspv %target %s -o %t.spv -int8 -vulkan-memory-model --spv-version=1.6
 // RUN: spirv-dis -o %t2.spvasm %t.spv
 // RUN: spirv-val --target-env vulkan1.3 %t.spv
 // RUN: FileCheck %s < %t2.spvasm
 
 // CHECK-DAG: OpCapability CooperativeMatrixKHR{{$}}
+// CHECK-DAG: OpCapability VulkanMemoryModel{{$}}
 // CHECK-DAG: OpExtension "SPV_KHR_cooperative_matrix"
 // CHECK-DAG: [[i8:%[^ ]+]] = OpTypeInt 8 0
 // CHECK-DAG: [[i32:%[^ ]+]] = OpTypeInt 32 1
@@ -16,13 +17,13 @@
 #define TILE_K 16
 
 typedef char
-    __attribute__((coop_mat(CLK_COOPERATIVE_MATRIX_SCOPE_SUBGROUP, TILE_M,
+    __attribute__((coop_mat(memory_scope_sub_group, TILE_M,
                             TILE_K, CLK_COOPERATIVE_MATRIX_A))) mat_a_t;
 typedef char
-    __attribute__((coop_mat(CLK_COOPERATIVE_MATRIX_SCOPE_SUBGROUP, TILE_K,
+    __attribute__((coop_mat(memory_scope_sub_group, TILE_K,
                             TILE_N, CLK_COOPERATIVE_MATRIX_B))) mat_b_t;
 typedef int __attribute__((
-    coop_mat(CLK_COOPERATIVE_MATRIX_SCOPE_SUBGROUP, TILE_M, TILE_N,
+    coop_mat(memory_scope_sub_group, TILE_M, TILE_N,
              CLK_COOPERATIVE_MATRIX_ACCUMULATOR))) mat_acc_t;
 
 kernel void matmul_i8(global char *a_buf, global char *b_buf,
@@ -32,12 +33,16 @@ kernel void matmul_i8(global char *a_buf, global char *b_buf,
   mat_b_t b;
   mat_acc_t c;
 
-  c = coop_mat_init(0);
+  c = coop_mat_init(c, 0);
 
-  a = coop_mat_load(a_buf, CLK_COOPERATIVE_MATRIX_LAYOUT_ROW_MAJOR, a_stride);
-  b = coop_mat_load(b_buf, CLK_COOPERATIVE_MATRIX_LAYOUT_ROW_MAJOR, b_stride);
+  a = coop_mat_load(a_buf, a, CLK_COOPERATIVE_MATRIX_LAYOUT_ROW_MAJOR, a_stride);
+  b = coop_mat_load(b_buf, b, CLK_COOPERATIVE_MATRIX_LAYOUT_ROW_MAJOR, b_stride);
 
-  c = coop_mat_mulAdd(a, b, c);
+  // Signedness of the A and B components is declared with the operands
+  // bitmask; C and Result follow the signed accumulator type.
+  c = coop_mat_mulAdd(a, b, c,
+                      CLK_COOPERATIVE_MATRIX_OPERAND_MATRIX_A_SIGNED |
+                          CLK_COOPERATIVE_MATRIX_OPERAND_MATRIX_B_SIGNED);
 
   coop_mat_store(out_buf, c, CLK_COOPERATIVE_MATRIX_LAYOUT_ROW_MAJOR,
                  out_stride);
