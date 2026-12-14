@@ -1,7 +1,9 @@
-// RUN: clspv %target %s -o %t.spv -int8 -vulkan-memory-model --spv-version=1.6
+// RUN: clspv %target %s -cl-std=CL2.0 -inline-entry-points -o %t.spv -int8 -vulkan-memory-model --spv-version=1.6
 // RUN: spirv-dis -o %t2.spvasm %t.spv
 // RUN: spirv-val --target-env vulkan1.3 %t.spv
 // RUN: FileCheck %s < %t2.spvasm
+
+#pragma OPENCL EXTENSION cl_khr_cooperative_matrix : enable
 
 // CHECK-DAG: OpCapability CooperativeMatrixKHR{{$}}
 // CHECK-DAG: OpCapability VulkanMemoryModel{{$}}

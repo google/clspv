@@ -1,11 +1,13 @@
 // Cooperative matrices require the Vulkan memory model because the
 // CooperativeMatrixKHR capability depends on VulkanMemoryModel.
 
-// RUN: not clspv %target %s -o %t.spv 2>&1 | FileCheck %s --check-prefix=ERR
-// RUN: not clspv %target %s -o %t.spv --spv-version=1.6 2>&1 | FileCheck %s --check-prefix=ERR
-// RUN: clspv %target %s -o %t.spv -vulkan-memory-model --spv-version=1.6
+// RUN: not clspv %target %s -cl-std=CL2.0 -inline-entry-points -o %t.spv 2>&1 | FileCheck %s --check-prefix=ERR
+// RUN: not clspv %target %s -cl-std=CL2.0 -inline-entry-points -o %t.spv --spv-version=1.6 2>&1 | FileCheck %s --check-prefix=ERR
+// RUN: clspv %target %s -cl-std=CL2.0 -inline-entry-points -o %t.spv -vulkan-memory-model --spv-version=1.6
 // RUN: spirv-dis -o %t2.spvasm %t.spv
 // RUN: spirv-val --target-env vulkan1.3 %t.spv
+
+#pragma OPENCL EXTENSION cl_khr_cooperative_matrix : enable
 
 // ERR: error: cooperative matrix requires the Vulkan memory model; re-run with -vulkan-memory-model
 

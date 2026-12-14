@@ -1,7 +1,9 @@
-// RUN: clspv %target %s -o %t.spv -vulkan-memory-model --spv-version=1.6
+// RUN: clspv %target %s -cl-std=CL2.0 -inline-entry-points -o %t.spv -vulkan-memory-model --spv-version=1.6
 // RUN: spirv-dis -o %t2.spvasm %t.spv
 // RUN: spirv-val --target-env vulkan1.3 %t.spv
 // RUN: FileCheck %s < %t2.spvasm
+
+#pragma OPENCL EXTENSION cl_khr_cooperative_matrix : enable
 
 // Check cooperative matrix load/store from __local (Workgroup) memory.
 
@@ -18,8 +20,8 @@
 // Matrix Type
 // CHECK-DAG: [[acc_ty:%[^ ]+]] = OpTypeCooperativeMatrixKHR [[float]] [[subgroup]] [[dim]] [[dim]] {{%[^ ]+}}
 
-// CHECK: OpCooperativeMatrixLoadKHR [[acc_ty]] {{.*}} MakePointerVisible NonPrivatePointer
-// CHECK: OpCooperativeMatrixStoreKHR {{.*}} MakePointerAvailable NonPrivatePointer
+// CHECK: OpCooperativeMatrixLoadKHR [[acc_ty]] {{.*}} {{MakePointerVisible[|]NonPrivatePointer}}
+// CHECK: OpCooperativeMatrixStoreKHR {{.*}} {{MakePointerAvailable[|]NonPrivatePointer}}
 
 typedef float __attribute__((coop_mat(memory_scope_sub_group, 16, 16,
                                       CLK_COOPERATIVE_MATRIX_ACCUMULATOR))) mat_acc_t;

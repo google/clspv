@@ -9255,7 +9255,8 @@ SPIRVProducerPassImpl::GenerateCooperativeMatrixInstruction(
 }
 
 SPIRVID SPIRVProducerPassImpl::GetCoopMatPointerOperand(Value *Ptr) {
-  const spv::StorageClass sc = GetStorageClass(GetPointerAddressSpace(Ptr));
+  const unsigned ASpace = GetPointerAddressSpace(Ptr);
+  const spv::StorageClass sc = GetStorageClass(ASpace);
 
   switch (sc) {
   case spv::StorageClassStorageBuffer:
@@ -9267,7 +9268,28 @@ SPIRVID SPIRVProducerPassImpl::GetCoopMatPointerOperand(Value *Ptr) {
                      "PhysicalStorageBuffer or Workgroup "
                      "pointer");
   }
-  return getSPIRVValue(Ptr);
+
+  SPIRVID PtrID = getSPIRVValue(Ptr);
+
+  // SPIR-V requires the pointee type of the pointer operand to be a scalar
+  // or vector. Decay pointers to arrays (e.g. a __local array) to their
+  // element type with a zero-index OpAccessChain. Untyped pointers have no
+  // pointee type and need no decay.
+  if (Option::UntypedPointerAddressSpace(ASpace))
+    return PtrID;
+
+  Type *Pointee = InferType(Ptr, module->getContext(), &InferredTypeCache);
+  if (!isa_and_nonnull<ArrayType>(Pointee))
+    return PtrID;
+
+  Type *ElemTy = Pointee;
+  while (auto *ArrTy = dyn_cast<ArrayType>(ElemTy))
+    ElemTy = ArrTy->getElementType();
+
+  SPIRVOperandVec Ops;
+  Ops << getSPIRVPointerType(Ptr->getType(), ElemTy) << PtrID
+      << getSPIRVInt32Constant(0);
+  return addSPIRVInst(spv::OpAccessChain, Ops);
 }
 
 void SPIRVProducerPassImpl::AppendCoopMatMemoryOperand(SPIRVOperandVec &Ops,
