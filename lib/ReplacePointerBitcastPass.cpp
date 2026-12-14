@@ -448,7 +448,7 @@ void ComputeStore(IRBuilder<> &Builder, StoreInst *ST, Value *OrgGEPIdx,
       AddrIdxs.push_back(Builder.getInt32(0));
     }
   } else {
-    if (DstTy->isArrayTy()) {
+    if (DstTy->isArrayTy() && !(cst && cst->isNullValue())) {
       ExtractFromArray(Builder, STValues);
     }
 

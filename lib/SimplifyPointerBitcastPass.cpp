@@ -56,12 +56,20 @@ bool IsOffsetInsideScalar(const DataLayout &DL, GetElementPtrInst *GEP,
                                nullptr) != 0;
 }
 
-bool IsByteArrayTy(Type *Ty) {
-  if (auto *ArrTy = dyn_cast<ArrayType>(Ty)) {
-    return ArrTy->getNumElements() > 0 &&
-           ArrTy->getElementType()->isIntegerTy(8);
+// Returns true if 'GEP' is a single-index dynamic i8 or [N x i8] GEP on a
+// GlobalVariable of array type 'GVTy' whose element allocation size matches the
+// GEP source element allocation size.
+bool MatchGVByteArrayGEP(const DataLayout &DL, GetElementPtrInst *GEP,
+                         Type *GVTy) {
+  auto *ArrTy = dyn_cast_or_null<ArrayType>(GVTy);
+  if (!ArrTy || !isa<GlobalVariable>(GEP->getPointerOperand()) ||
+      GEP->getNumIndices() != 1 || GEP->hasAllConstantIndices()) {
+    return false;
   }
-  return false;
+  Type *SrcTy = GEP->getSourceElementType();
+  return (SrcTy->isIntegerTy(8) || IsByteArrayTy(SrcTy)) &&
+         DL.getTypeAllocSize(ArrTy->getElementType()) ==
+             DL.getTypeAllocSize(SrcTy);
 }
 } // namespace
 
@@ -91,6 +99,9 @@ clspv::SimplifyPointerBitcastPass::run(Module &M, ModuleAnalysisManager &) {
     changed |= runOnPHIFromGEP(M);
     changed |= runOnGEPFromGEP(M);
     changed |= runOnGEPToVector(M);
+    if (!changed) {
+      changed |= runOnImplicitGEP(M, /*insertGEPBeforeStore=*/true);
+    }
   }
 
   return PA;
@@ -559,7 +570,8 @@ bool clspv::SimplifyPointerBitcastPass::runOnGEPFromGEP(Module &M) const {
   return Changed;
 }
 
-bool clspv::SimplifyPointerBitcastPass::runOnImplicitGEP(Module &M) const {
+bool clspv::SimplifyPointerBitcastPass::runOnImplicitGEP(
+    Module &M, bool insertGEPBeforeStore) const {
   const DataLayout &DL = M.getDataLayout();
   bool changed = false;
   DenseMap<Value *, Type *> type_cache;
@@ -580,6 +592,7 @@ bool clspv::SimplifyPointerBitcastPass::runOnImplicitGEP(Module &M) const {
   SmallVector<LoadInst *> GEPBeforeLoadList;
   SmallVector<GetElementPtrInst *> GEPCastList;
   SmallVector<GetElementPtrInst *> GEPGVList;
+  SmallVector<GetElementPtrInst *> GEPGVByteArrayList;
   for (auto &F : M) {
     for (auto &BB : F) {
       for (auto &I : BB) {
@@ -610,7 +623,8 @@ bool clspv::SimplifyPointerBitcastPass::runOnImplicitGEP(Module &M) const {
             GEPAliasingList.push_back(
                 {&I, source, Steps, PerfectMatch ? nullptr : gep});
           }
-        } else if (isa<StoreInst>(&I) && !isa<GetElementPtrInst>(source)) {
+        } else if (insertGEPBeforeStore && isa<StoreInst>(&I) &&
+                   !isa<GetElementPtrInst>(source)) {
           GEPBeforeStoreList.push_back({&I, dest_ty});
         } else if (isa<LoadInst>(&I) && isa<GetElementPtrInst>(source) &&
                    SizeInBits(DL, dest_ty) < SizeInBits(DL, source_ty)) {
@@ -621,10 +635,23 @@ bool clspv::SimplifyPointerBitcastPass::runOnImplicitGEP(Module &M) const {
             GEPCastList.push_back(dyn_cast<GetElementPtrInst>(&I));
           } else if (IsGVConstantGEP(gep)) {
             GEPGVList.push_back(dyn_cast<GetElementPtrInst>(&I));
+          } else if (MatchGVByteArrayGEP(DL, gep, source_ty)) {
+            GEPGVByteArrayList.push_back(gep);
           }
         }
       }
     }
+  }
+
+  // Rewrite byte-array GEPs on GlobalVariables first so downstream aliasing
+  // checks see the typed global element instead of the old byte-array type.
+  if (!GEPGVByteArrayList.empty()) {
+    for (auto *gep : GEPGVByteArrayList) {
+      auto *ptr = gep->getPointerOperand();
+      auto *ty = InferType(ptr, M.getContext(), &type_cache);
+      RewriteSingleIndexGEPIntoArray(gep, ty);
+    }
+    return true;
   }
 
   // Implicit GEPs (i.e. GEPs that are elided because all indices are zero) are
@@ -911,11 +938,12 @@ bool clspv::SimplifyPointerBitcastPass::runOnUpgradeableConstantCasts(
     // from its known bits. It can then be negative, and has to be divided with
     // an exact arithmetic shift.
     bool knownMultiple;
+    unsigned op_num = UINT_MAX;
   };
-  auto gepIndicesCanBeUpgradedTo = [&DL, &M](Type *ty, GetElementPtrInst *gep,
-                                             int64_t &cstVal, Value *&dynVal,
-                                             size_t &smallerBitWidths,
-                                             bool &knownMultiple) {
+  auto gepIndicesCanBeUpgradedTo = [&DL](Type *ty, GetElementPtrInst *gep,
+                                         int64_t &cstVal, Value *&dynVal,
+                                         size_t &smallerBitWidths,
+                                         bool &knownMultiple) {
     knownMultiple = false;
     if (auto *STy = dyn_cast<StructType>(ty)) {
       if (STy->isPacked() || IsByteArrayTy(gep->getSourceElementType())) {
@@ -996,22 +1024,122 @@ bool clspv::SimplifyPointerBitcastPass::runOnUpgradeableConstantCasts(
     return true;
   };
   SmallVector<UpgradeInfo, 8> Worklist;
+  DenseSet<GetElementPtrInst *> WorklistGEPs;
   SmallVector<UpgradeInfo, 8> GEPsDefiningPHIsWorklist;
   DenseSet<GetElementPtrInst *> GEPsDefiningPHISeen;
+  auto tryUpgradeGEP = [&](Instruction *I, unsigned op_num,
+                           GetElementPtrInst *gep, Type *source_ty,
+                           Type *dest_ty) {
+    if (WorklistGEPs.contains(gep) || !source_ty || !dest_ty ||
+        source_ty == dest_ty) {
+      return;
+    }
+    // In std140 UBO mode, keep 16-byte-aligned byte-array GEPs on Constant UBO
+    // pointers at 16-byte alignment to satisfy Vulkan's UBO ArrayStride rule.
+    // Note: this only covers [16*N x i8] GEPs; constant-offset or scaled i8
+    // GEPs and sub-4-byte offsets folded by runOnImplicitCasts are not covered
+    // here.
+    if (gep->getPointerAddressSpace() == clspv::AddressSpace::Constant &&
+        clspv::Option::ConstantArgsInUniformBuffer() &&
+        !clspv::Option::Std430UniformBufferLayout() &&
+        !clspv::Option::RelaxedUniformBufferLayout() &&
+        !isa<GlobalVariable>(getUnderlyingObject(gep->getPointerOperand())) &&
+        !clspv::IsRehomedPrivatePointer(gep) &&
+        IsByteArrayTy(source_ty) && (SizeInBits(DL, source_ty) % 128) == 0 &&
+        SizeInBits(DL, dest_ty) < 128) {
+      Type *Vec4Ty = FixedVectorType::get(Type::getInt32Ty(M.getContext()), 4);
+      uint64_t NumVecs = SizeInBits(DL, source_ty) / 128;
+      dest_ty = NumVecs == 1 ? Vec4Ty : ArrayType::get(Vec4Ty, NumVecs);
+    }
+    if ((SizeInBits(DL, source_ty) >= SizeInBits(DL, dest_ty) &&
+         (!IsByteArrayTy(source_ty) || dest_ty->isStructTy())) ||
+        IsClspvResourceOrLocal(gep->getPointerOperand())) {
+      return;
+    }
+    if (auto *gv = dyn_cast<GlobalVariable>(gep->getPointerOperand())) {
+      Type *base_ty = gv->getValueType();
+      if ((gep->hasAllConstantIndices() &&
+           !IsOffsetInsideScalar(DL, gep, base_ty)) ||
+          MatchGVByteArrayGEP(DL, gep, base_ty)) {
+        return;
+      }
+    }
+
+    int64_t cstVal;
+    Value *dynVal;
+    size_t smallerBitWidths;
+    bool knownMultiple;
+    auto &context = M.getContext();
+    auto findBiggerTyToUpdate = [&](Type *ty) {
+      if (gepIndicesCanBeUpgradedTo(ty, gep, cstVal, dynVal, smallerBitWidths,
+                                    knownMultiple)) {
+        return ty;
+      }
+      if (!ty->isIntegerTy()) {
+        return source_ty;
+      }
+      size_t min_ty_size =
+          IsByteArrayTy(source_ty) ? CHAR_BIT : SizeInBits(DL, source_ty);
+      for (size_t sz = SizeInBits(DL, ty) / 2; sz > min_ty_size; sz /= 2) {
+        Type *cand = Type::getIntNTy(context, sz);
+        if (gepIndicesCanBeUpgradedTo(cand, gep, cstVal, dynVal,
+                                      smallerBitWidths, knownMultiple)) {
+          return cand;
+        }
+      }
+      return source_ty;
+    };
+    dest_ty = findBiggerTyToUpdate(dest_ty);
+    if (dest_ty != source_ty) {
+      WorklistGEPs.insert(gep);
+      Worklist.push_back({I, cstVal, dynVal, smallerBitWidths, dest_ty, gep,
+                          knownMultiple, op_num});
+    }
+  };
+  SmallVector<std::pair<Instruction *, GetElementPtrInst *>, 4>
+      PtrCastCandidates;
   for (auto &F : M) {
     for (auto &BB : F) {
       for (auto &I : BB) {
+        if (isa<PtrToIntInst>(&I) || isa<PtrToAddrInst>(&I)) {
+          if (auto *gep = dyn_cast<GetElementPtrInst>(I.getOperand(0));
+              gep && gep->getNumIndices() == 1 &&
+              IsByteArrayTy(gep->getSourceElementType())) {
+            PtrCastCandidates.emplace_back(&I, gep);
+          }
+          continue;
+        }
+        auto isMemcpy = [](Instruction *I) {
+          auto *call = dyn_cast<CallInst>(I);
+          return call && call->getCalledFunction() &&
+                 call->getCalledFunction()->getIntrinsicID() ==
+                     Intrinsic::memcpy;
+        };
+        if (auto *call = dyn_cast<CallInst>(&I);
+            call && !isMemcpy(call) && !GetAtomicCallDataTy(call)) {
+          for (unsigned i = 0; i < call->arg_size(); ++i) {
+            auto *gep = dyn_cast<GetElementPtrInst>(call->getArgOperand(i));
+            if (!gep || (clspv::Option::UntypedPointerAddressSpace(
+                             gep->getType()->getPointerAddressSpace()) &&
+                         !clspv::IsRehomedPrivatePointer(gep))) {
+              continue;
+            }
+            Type *src_ty = gep->getSourceElementType();
+            if (!src_ty->isIntegerTy(8) && !IsByteArrayTy(src_ty)) {
+              continue;
+            }
+            if (Type *arg_ty = clspv::InferCallArgType(call, i, M.getContext(),
+                                                       &type_cache)) {
+              tryUpgradeGEP(&I, i, gep, gep->getResultElementType(),
+                            reworkUnsizedType(DL, arg_ty));
+            }
+          }
+          continue;
+        }
+
         Value *source = nullptr;
         Type *source_ty = nullptr;
         Type *dest_ty = nullptr;
-
-        auto isMemcpy = [](Instruction *I) {
-          auto memcpy = dyn_cast<CallInst>(I);
-          if (memcpy == nullptr)
-            return false;
-          return memcpy->getCalledFunction()->getIntrinsicID() ==
-                 Intrinsic::memcpy;
-        };
         // memcpy cannot be simplify by this function, skip them to avoid having
         // to support them in function like `BitcastUtils::PointerOperandNum`.
         if (!IsImplicitCasts(M, type_cache, I, source, source_ty, dest_ty,
@@ -1021,61 +1149,7 @@ bool clspv::SimplifyPointerBitcastPass::runOnUpgradeableConstantCasts(
         }
 
         if (auto *gep = dyn_cast<GetElementPtrInst>(source)) {
-          if ((SizeInBits(DL, source_ty) >= SizeInBits(DL, dest_ty) &&
-               (!IsByteArrayTy(source_ty) || dest_ty->isStructTy())) ||
-              IsClspvResourceOrLocal(gep->getPointerOperand())) {
-            continue;
-          }
-          // runOnImplicitGEP turns a GEP with constant indices of a global
-          // variable into a GEP of the type of the global variable, so do not
-          // upgrade it, unless it points inside a scalar element, which
-          // runOnImplicitGEP leaves as is.
-          if (IsGVConstantGEP(gep) &&
-              !IsOffsetInsideScalar(DL, gep,
-                                    clspv::InferType(gep->getPointerOperand(),
-                                                     M.getContext(),
-                                                     &type_cache)))
-            continue;
-
-          int64_t cstVal;
-          Value *dynVal;
-          size_t smallerBitWidths;
-          bool knownMultiple;
-
-          auto &context = M.getContext();
-          auto findBiggerTyToUpdate = [DL, &context, gepIndicesCanBeUpgradedTo,
-                                       source_ty, gep, &cstVal, &dynVal,
-                                       &smallerBitWidths,
-                                       &knownMultiple](Type *dest_ty) {
-            if (gepIndicesCanBeUpgradedTo(dest_ty, gep, cstVal, dynVal,
-                                          smallerBitWidths, knownMultiple)) {
-              return dest_ty;
-            }
-            if (!dest_ty->isIntegerTy()) {
-              return source_ty;
-            }
-            size_t dest_ty_size = SizeInBits(DL, dest_ty);
-            dest_ty_size /= 2;
-
-            size_t min_ty_size =
-                IsByteArrayTy(source_ty) ? CHAR_BIT : SizeInBits(DL, source_ty);
-            while (dest_ty_size > min_ty_size) {
-              dest_ty = Type::getIntNTy(context, dest_ty_size);
-              if (gepIndicesCanBeUpgradedTo(dest_ty, gep, cstVal, dynVal,
-                                            smallerBitWidths, knownMultiple)) {
-                return dest_ty;
-              }
-              dest_ty_size /= 2;
-            }
-
-            return source_ty;
-          };
-          dest_ty = findBiggerTyToUpdate(dest_ty);
-          if (dest_ty != source_ty) {
-
-            Worklist.push_back({&I, cstVal, dynVal, smallerBitWidths, dest_ty,
-                                gep, knownMultiple});
-          }
+          tryUpgradeGEP(&I, UINT_MAX, gep, source_ty, dest_ty);
         } else if (auto *phi = dyn_cast<PHINode>(source)) {
           auto &context = M.getContext();
           auto get_geps_defining_phis_type = [phi, source_ty, dest_ty, &context,
@@ -1142,6 +1216,27 @@ bool clspv::SimplifyPointerBitcastPass::runOnUpgradeableConstantCasts(
     }
   }
 
+  for (auto [I, gep] : PtrCastCandidates) {
+    Type *src_ty = gep->getSourceElementType();
+    size_t bits = SizeInBits(DL, src_ty);
+    if (bits > 0 && (bits % 32) == 0) {
+      Type *i32 = Type::getInt32Ty(M.getContext());
+      Type *target_ty = nullptr;
+      if (bits == 32) {
+        target_ty = i32;
+      } else if (bits == 64) {
+        target_ty = FixedVectorType::get(i32, 2);
+      } else if ((bits % 128) == 0) {
+        Type *vec4 = FixedVectorType::get(i32, 4);
+        uint64_t num_vecs = bits / 128;
+        target_ty = num_vecs == 1 ? vec4 : ArrayType::get(vec4, num_vecs);
+      } else {
+        target_ty = ArrayType::get(i32, bits / 32);
+      }
+      tryUpgradeGEP(I, 0, gep, src_ty, target_ty);
+    }
+  }
+
   // When GEPInfo.val is only known to be a multiple of the size of
   // GEPInfo.dest_ty from its known bits, convert it into units of
   // GEPInfo.dest_ty with an exact arithmetic shift, as it can be negative.
@@ -1205,7 +1300,9 @@ bool clspv::SimplifyPointerBitcastPass::runOnUpgradeableConstantCasts(
                                              GEPInfo.gep->getIterator());
 
     unsigned PointerOperandNum =
-        BitcastUtils::PointerOperandNum(I, GEPInfo.gep);
+        GEPInfo.op_num != UINT_MAX
+            ? GEPInfo.op_num
+            : BitcastUtils::PointerOperandNum(I, GEPInfo.gep);
     if (auto phi = dyn_cast<PHINode>(I)) {
       for (uint32_t iOp = 0; iOp < phi->getNumOperands(); iOp++) {
         if (I->getOperand(iOp) == GEPInfo.gep) {

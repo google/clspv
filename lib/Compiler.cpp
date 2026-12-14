@@ -717,6 +717,7 @@ int RunPassPipeline(llvm::Module &M, llvm::raw_svector_ostream *binaryStream,
     //   %2 = bitcast float* %1
     //   %3 = load float %2
     pm.addPass(llvm::createModuleToFunctionPassAdaptor(llvm::PromotePass()));
+    pm.addPass(clspv::NormalizeGlobalVariablesPass());
     pm.addPass(clspv::SimplifyPointerBitcastPass());
     pm.addPass(clspv::ClusterPodKernelArgumentsPass());
 

@@ -3,14 +3,16 @@
 // RUN: FileCheck %s < %t.spvasm
 // RUN: spirv-val %t.spv --target-env spv1.0
 
-// CHECK-DAG: OpMemberDecorate [[struct:%[a-zA-Z0-9_]+]] 1 Offset 4
-// CHECK-DAG: OpMemberDecorate [[struct]] 0 Offset 0
-// CHECK-DAG: OpMemberDecorate [[struct]] 2 Offset 9
-// CHECK-DAG: OpDecorate [[ptr_struct:%[a-zA-Z0-9_]+]] ArrayStride 16
-// CHECK-DAG: [[ptr_struct]] = OpTypePointer PhysicalStorageBuffer [[struct]]
+// CHECK-DAG: OpDecorate [[arr:%[a-zA-Z0-9_]+]] ArrayStride 1
+// CHECK-DAG: OpDecorate [[ptr_arr:%[a-zA-Z0-9_]+]] ArrayStride 16
+// CHECK-DAG: [[arr]] = OpTypeArray %uchar %uint_16
+// CHECK-DAG: [[ptr_arr]] = OpTypePointer PhysicalStorageBuffer [[arr]]
 // CHECK-DAG: [[ptr_uchar:%[a-zA-Z0-9_]+]] = OpTypePointer PhysicalStorageBuffer %uchar
-// CHECK: [[bitcast:%[a-zA-Z0-9_]+]] = OpBitcast [[ptr_struct]]
-// CHECK: OpPtrAccessChain [[ptr_struct]] [[bitcast]]
+// CHECK: [[base:%[a-zA-Z0-9_]+]] = OpConvertUToPtr [[ptr_arr]]
+// CHECK: [[load_ptr:%[a-zA-Z0-9_]+]] = OpPtrAccessChain [[ptr_uchar]] [[base]]
+// CHECK: [[val:%[a-zA-Z0-9_]+]] = OpLoad %uchar [[load_ptr]]
+// CHECK: [[store_ptr:%[a-zA-Z0-9_]+]] = OpPtrAccessChain [[ptr_uchar]] [[base]]
+// CHECK: OpStore [[store_ptr]] [[val]] Aligned 1
 
 struct S12 {
     int a;

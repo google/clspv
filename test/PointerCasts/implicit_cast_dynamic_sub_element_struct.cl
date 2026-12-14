@@ -21,9 +21,9 @@
 // CHECK-DAG: [[ulong:%[^ ]+]] = OpTypeInt 64 0
 // CHECK-DAG: [[uint_8:%[^ ]+]] = OpConstant [[uint]] 8
 // CHECK-DAG: [[uint_12:%[^ ]+]] = OpConstant [[uint]] 12
-// CHECK-DAG: [[ulong_1:%[^ ]+]] = OpConstant [[ulong]] 1
-// CHECK-DAG: [[ulong_3:%[^ ]+]] = OpConstant [[ulong]] 3
-// CHECK-DAG: [[ulong_12:%[^ ]+]] = OpConstant [[ulong]] 12
+// CHECK-DAG: [[ulong_1:%[^ ]+]] = OpConstant [[ulong]] 1{{$}}
+// CHECK-DAG: [[ulong_3:%[^ ]+]] = OpConstant [[ulong]] 3{{$}}
+// CHECK-DAG: [[ulong_12:%[^ ]+]] = OpConstant [[ulong]] 12{{$}}
 
 // ulong_store: uint indices 3 * i + 2 * j and 3 * i + 2 * j + 1.
 // CHECK: = OpFunction
@@ -34,20 +34,22 @@
 // CHECK: [[lo_idx:%[^ ]+]] = OpIAdd [[ulong]] [[i3]] [[j2]]
 // CHECK: [[lo_ptr:%[^ ]+]] = Op{{(Ptr)?}}AccessChain {{.*}} [[lo_idx]]
 // CHECK: OpStore [[lo_ptr]]
-// CHECK: [[j2_1:%[^ ]+]] = OpBitwiseOr [[ulong]] [[j2]] [[ulong_1]]
-// CHECK: [[hi_idx:%[^ ]+]] = OpIAdd [[ulong]] [[i3]] [[j2_1]]
+// CHECK: [[hi_idx:%[^ ]+]] = OpIAdd [[ulong]] [[lo_idx]] [[ulong_1]]
 // CHECK: [[hi_ptr:%[^ ]+]] = Op{{(Ptr)?}}AccessChain {{.*}} [[hi_idx]]
 // CHECK: OpStore [[hi_ptr]]
 
-// char_store: byte index 12 * i + (12 * j + 8).
+// char_store: byte index 12 * i + (12 * j + 8), indexed into [12 x uchar].
 // CHECK: = OpFunction
 // CHECK: [[i:%[^ ]+]] = OpSConvert [[ulong]]
-// CHECK: [[i12:%[^ ]+]] = OpIMul [[ulong]] [[i]] [[ulong_12]]
 // CHECK: [[j12:%[^ ]+]] = OpIMul [[uint]] {{%[^ ]+}} [[uint_12]]
 // CHECK: [[j12_8:%[^ ]+]] = OpIAdd [[uint]] [[j12]] [[uint_8]]
 // CHECK: [[off:%[^ ]+]] = OpSConvert [[ulong]] [[j12_8]]
-// CHECK: [[idx:%[^ ]+]] = OpIAdd [[ulong]] [[i12]] [[off]]
-// CHECK: [[ptr:%[^ ]+]] = Op{{(Ptr)?}}AccessChain {{.*}} [[idx]]
+// CHECK: [[i12:%[^ ]+]] = OpIMul [[ulong]] [[i]] [[ulong_12]]
+// CHECK: [[byte_idx:%[^ ]+]] = OpIAdd [[ulong]] [[i12]] [[off]]
+// CHECK: [[outer:%[^ ]+]] = OpUDiv [[ulong]] [[byte_idx]] [[ulong_12]]
+// CHECK: [[outer12:%[^ ]+]] = OpIMul [[ulong]] [[outer]] [[ulong_12]]
+// CHECK: [[inner:%[^ ]+]] = OpISub [[ulong]] [[byte_idx]] [[outer12]]
+// CHECK: [[ptr:%[^ ]+]] = Op{{(Ptr)?}}AccessChain {{.*}} [[outer]] [[inner]]
 // CHECK: OpStore [[ptr]] {{%[^ ]+}} Aligned 1
 
 typedef struct {

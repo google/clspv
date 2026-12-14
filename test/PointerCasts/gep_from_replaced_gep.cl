@@ -18,12 +18,12 @@
 // CHECK: [[i:%[^ ]+]] = OpUConvert [[ulong]]
 // CHECK: OpUConvert [[ulong]]
 // CHECK: [[k:%[^ ]+]] = OpUConvert [[ulong]]
-// CHECK: [[src_k:%[^ ]+]] = OpIAdd [[ulong]] [[k]] [[i]]
+// CHECK: [[src_k:%[^ ]+]] = OpIAdd [[ulong]] [[i]] [[k]]
 // CHECK: [[src_k_off:%[^ ]+]] = OpIMul [[ulong]] [[src_k]] [[ulong_12]]
 // CHECK: [[src_c_off:%[^ ]+]] = OpIAdd [[ulong]] [[src_k_off]] [[ulong_8]]
 // CHECK: [[src_c:%[^ ]+]] = OpPtrAccessChain {{%[^ ]+}} [[data]] [[src_c_off]]
-// CHECK: [[c:%[^ ]+]] = OpLoad [[uchar]] [[src_c]] Aligned 1
-// CHECK: OpStore {{%[^ ]+}} [[c]] Aligned 1
+// CHECK: [[c:%[^ ]+]] = OpLoad [[uchar]] [[src_c]] Aligned 4
+// CHECK: OpStore {{%[^ ]+}} [[c]] Aligned 4
 
 typedef struct {
   int a;
