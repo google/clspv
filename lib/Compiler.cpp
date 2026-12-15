@@ -614,7 +614,7 @@ int SetCompilerInstanceOptions(
 
 int RunPassPipeline(llvm::Module &M, llvm::raw_svector_ostream *binaryStream,
                     std::string *output_log) {
-  M.getContext().getLibraryOptions().assign(LibraryOptions);
+  M.getContext().setLibraryOptions(LibraryOptions);
   llvm::LoopAnalysisManager lam;
   llvm::FunctionAnalysisManager fam;
   llvm::CGSCCAnalysisManager cgam;
