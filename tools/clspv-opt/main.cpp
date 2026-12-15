@@ -17,17 +17,18 @@
 
 #include "llvm/Analysis/CGSCCPassManager.h"
 #include "llvm/CodeGen/CommandFlags.h"
-#include "llvm/IRPrinter/IRPrintingPasses.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/PassManager.h"
 #include "llvm/IR/Verifier.h"
+#include "llvm/IRPrinter/IRPrintingPasses.h"
 #include "llvm/IRReader/IRReader.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Passes/StandardInstrumentations.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/InitLLVM.h"
+#include "llvm/Support/LibraryOptionsContext.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/ToolOutputFile.h"
 #include "llvm/Transforms/Scalar/LoopPassManager.h"
@@ -56,10 +57,10 @@ static llvm::cl::opt<std::string> Passes("passes", llvm::cl::desc("Passes"));
 int main(int argc, char **argv) {
   llvm::InitLLVM c(argc, argv);
 
-  llvm::LLVMContext context;
-  llvm::cl::parseCommandLineOptions(context.getLibraryOptions(),
-                                    llvm::ArrayRef(argv, argc),
+  llvm::cl::LibraryOptionsContext Options;
+  llvm::cl::parseCommandLineOptions(Options, llvm::ArrayRef(argv, argc),
                                     "clspv IR to IR modular optimizer\n");
+  llvm::LLVMContext context(&Options);
 
   llvm::SMDiagnostic err;
   context.setDiscardValueNames(false);

@@ -31,7 +31,8 @@ struct SimplifyPointerBitcastPass
   bool runOnUnneededCasts(llvm::Module &M) const;
   bool runOnImplicitCasts(llvm::Module &M) const;
   bool runOnUpgradeableConstantCasts(llvm::Module &M) const;
-  bool runOnImplicitGEP(llvm::Module &M) const;
+  bool runOnImplicitGEP(llvm::Module &M,
+                        bool insertGEPBeforeStore = false) const;
   bool runOnUnneededIndices(llvm::Module &M) const;
   bool runOnPHIFromGEP(llvm::Module &M) const;
   bool runOnGEPToVector(llvm::Module &M) const;

@@ -31,6 +31,7 @@ __kernel void test(__global half *a, int b, __global float8 *dst) {
 // CHECK-DAG: [[global_uint4_ptr:%[^ ]+]] = OpTypePointer StorageBuffer [[uint4_ptr]]
 
 // CHECK: [[a:%[^ ]+]] = OpVariable [[global_uint4_ptr]] StorageBuffer
+// CHECK: [[dst0:%[^ ]+]] = OpAccessChain {{.*}} {{.*}} [[uint_0]] [[uint_0]]
 // CHECK: OpCopyLogical
 // CHECK: [[b:%[^ ]+]] = OpCompositeExtract [[uint]] {{.*}} 0
 
@@ -58,8 +59,7 @@ __kernel void test(__global half *a, int b, __global float8 *dst) {
 // CHECK: [[val6:%[^ ]+]] = OpCompositeExtract [[float]] [[val67]] 0
 // CHECK: [[val7:%[^ ]+]] = OpCompositeExtract [[float]] [[val67]] 1
 
-// CHECK: [[addr0:%[^ ]+]] = OpAccessChain {{.*}} {{.*}} [[uint_0]] [[uint_0]]
-// CHECK: OpStore [[addr0]] [[val0]]
+// CHECK: OpStore [[dst0]] [[val0]]
 // CHECK: [[addr1:%[^ ]+]] = OpAccessChain {{.*}} {{.*}} [[uint_0]] [[uint_1]]
 // CHECK: OpStore [[addr1]] [[val1]]
 // CHECK: [[addr2:%[^ ]+]] = OpAccessChain {{.*}} {{.*}} [[uint_0]] [[uint_2]]

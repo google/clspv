@@ -84,7 +84,24 @@ Type *InferUserType(User *user, bool &isPointerTy, unsigned operand,
       backup_ty = other_ty;
     }
   } else if (auto *call = dyn_cast<CallInst>(user)) {
-    auto &info = clspv::Builtins::Lookup(call->getCalledFunction());
+    if (auto *callee = call->getCalledFunction();
+        callee && !callee->isDeclaration()) {
+      // Cache a nullptr to avoid infinite recursion when inspecting the callee.
+      CacheType(nullptr);
+    }
+    return clspv::InferCallArgType(call, operand, context, cache);
+  }
+  return nullptr;
+}
+
+} // namespace
+
+Type *clspv::InferCallArgType(CallInst *call, unsigned operand,
+                              LLVMContext &context,
+                              DenseMap<Value *, Type *> *cache) {
+  assert(cache != nullptr && "cache must not be null");
+  if (auto *callee = call->getCalledFunction()) {
+    auto &info = clspv::Builtins::Lookup(callee);
     // TODO: remaining builtins
     switch (info.getType()) {
     case clspv::Builtins::kAtomicInit:
@@ -186,12 +203,10 @@ Type *InferUserType(User *user, bool &isPointerTy, unsigned operand,
       break;
     }
     case clspv::Builtins::kBuiltinNone:
-      if (!call->getCalledFunction()->isDeclaration()) {
+      if (!callee->isDeclaration() && operand < callee->arg_size()) {
         // See if the type can be inferred from the use in the called
         // function.
-        CacheType(nullptr);
-        auto *ty = InferType(call->getCalledFunction()->getArg(operand),
-                             context, cache);
+        auto *ty = InferType(callee->getArg(operand), context, cache);
         if (ty)
           return ty;
       }
@@ -212,16 +227,26 @@ Type *InferUserType(User *user, bool &isPointerTy, unsigned operand,
         // TODO: handle atomic flag functions properly.
         // Data type is the same as the return type.
         return call->getType();
-      } else if (BUILTIN_IN_GROUP(info.getType(), Async)) {
-        // Data type is inferred through the mangling of the operand.
-        auto param = info.getParameter(operand);
-        return param.DataType(context);
+      } else if (info.getType() == clspv::Builtins::kAsyncWorkGroupCopy ||
+                 info.getType() ==
+                     clspv::Builtins::kAsyncWorkGroupStridedCopy ||
+                 info.getType() == clspv::Builtins::kPrefetch) {
+        // Data type is inferred through the mangling of the data pointer
+        // operands (dst/src for async copies, p for prefetch).
+        unsigned max_ptr_op =
+            info.getType() == clspv::Builtins::kPrefetch ? 1 : 2;
+        if (operand < max_ptr_op && operand < info.getParameterCount()) {
+          auto param = info.getParameter(operand);
+          return param.DataType(context);
+        }
       }
       break;
     }
   }
   return nullptr;
 }
+
+namespace {
 
 // Returns the type of the member in the given struct with the smallest bit
 // representation. Returns nullptr if the given type is not a struct, or has no

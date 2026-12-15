@@ -19,7 +19,7 @@ kernel void foo(local float *L, global float* A, float f, S local* LS, constant 
 // MAP-NEXT: kernel,foo,arg,C,argOrdinal,4,descriptorSet,0,binding,2,offset,0,argKind,buffer
 // MAP-NEXT: kernel,foo,arg,g,argOrdinal,5,descriptorSet,0,binding,3,offset,0,argKind,pod_ubo,argSize,4
 // MAP-NEXT: kernel,foo,arg,L,argOrdinal,0,argKind,local,arrayElemSize,4,arrayNumElemSpecId,3
-// MAP-NEXT: kernel,foo,arg,LS,argOrdinal,3,argKind,local,arrayElemSize,8,arrayNumElemSpecId,4
+// MAP-NEXT: kernel,foo,arg,LS,argOrdinal,3,argKind,local,arrayElemSize,4,arrayNumElemSpecId,4
 // MAP-NOT: kernel
 
 // CHECK:      OpDecorate [[_2:%[0-9a-zA-Z_]+]] SpecId 3
@@ -32,15 +32,14 @@ kernel void foo(local float *L, global float* A, float f, S local* LS, constant 
 // CHECK-DAG:  [[__arr_float_2:%[0-9a-zA-Z_]+]] = OpTypeArray [[_float]] [[_2]]
 // CHECK-DAG:  [[__ptr_Workgroup__arr_float_2:%[0-9a-zA-Z_]+]] = OpTypePointer Workgroup [[__arr_float_2]]
 // CHECK-DAG:  [[_7]] = OpSpecConstant [[_uint]] 1
-// CHECK-DAG:  [[__struct_22:%[0-9a-zA-Z_]+]] = OpTypeStruct [[_uint]] [[_uint]]
-// CHECK-DAG:  [[__arr__struct_22_7:%[0-9a-zA-Z_]+]] = OpTypeArray [[__struct_22]] [[_7]]
-// CHECK-DAG:  [[__ptr_Workgroup__arr__struct_22_7:%[0-9a-zA-Z_]+]] = OpTypePointer Workgroup [[__arr__struct_22_7]]
+// CHECK-DAG:  [[__arr_uint_7:%[0-9a-zA-Z_]+]] = OpTypeArray [[_uint]] [[_7]]
+// CHECK-DAG:  [[__ptr_Workgroup__arr_uint_7:%[0-9a-zA-Z_]+]] = OpTypePointer Workgroup [[__arr_uint_7]]
 // CHECK-DAG:  [[_uint_0:%[0-9a-zA-Z_]+]] = OpConstant [[_uint]] 0
 // CHECK-DAG:  [[_uint_1:%[0-9a-zA-Z_]+]] = OpConstant [[_uint]] 1
 // CHECK:      [[_1:%[0-9a-zA-Z_]+]] = OpVariable [[__ptr_Workgroup__arr_float_2]] Workgroup
-// CHECK:      [[_6:%[0-9a-zA-Z_]+]] = OpVariable [[__ptr_Workgroup__arr__struct_22_7]] Workgroup
+// CHECK:      [[_6:%[0-9a-zA-Z_]+]] = OpVariable [[__ptr_Workgroup__arr_uint_7]] Workgroup
 // CHECK:      [[_5:%[0-9a-zA-Z_]+]] = OpAccessChain [[__ptr_Workgroup_float]] [[_1]] [[_uint_0]]
 // CHECK:      [[_46:%[0-9a-zA-Z_]+]] = OpLoad [[_float]] [[_5]]
-// CHECK:      [[_51:%[0-9a-zA-Z_]+]] = OpAccessChain [[__ptr_Workgroup_uint]] [[_6]] [[_uint_0]] [[_uint_1]]
+// CHECK:      [[_51:%[0-9a-zA-Z_]+]] = OpAccessChain [[__ptr_Workgroup_uint]] [[_6]] [[_uint_1]]
 // CHECK:      [[_52:%[0-9a-zA-Z_]+]] = OpLoad [[_uint]] [[_51]]
 // CHECK:      [[_53:%[0-9a-zA-Z_]+]] = OpConvertSToF [[_float]] [[_52]]
