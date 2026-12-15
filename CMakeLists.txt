@@ -121,18 +121,37 @@ if (${EXTERNAL_LLVM})
   # in a build tree, e.g. lib64/cmake when built with LLVM_LIBDIR_SUFFIX=64.
   # Search for them instead of assuming lib/cmake. Both directories can also be
   # given directly with CLSPV_LLVM_CMAKE_DIR and CLSPV_CLANG_CMAKE_DIR.
+  #
+  # On 64-bit multilib systems lib can hold 32-bit libraries, so prefer lib64.
+  if (CMAKE_SIZEOF_VOID_P EQUAL 8)
+    set(CLSPV_LLVM_LIBDIRS lib64 lib)
+  else()
+    set(CLSPV_LLVM_LIBDIRS lib lib64)
+  endif()
+  if (DEFINED LLVM_LIBDIR_SUFFIX)
+    list(PREPEND CLSPV_LLVM_LIBDIRS lib${LLVM_LIBDIR_SUFFIX})
+  endif()
+  list(TRANSFORM CLSPV_LLVM_LIBDIRS APPEND /cmake/llvm
+    OUTPUT_VARIABLE CLSPV_LLVM_CMAKE_SUFFIXES)
+  list(TRANSFORM CLSPV_LLVM_LIBDIRS APPEND /cmake/clang
+    OUTPUT_VARIABLE CLSPV_CLANG_CMAKE_SUFFIXES)
+
+  # NO_CMAKE_FIND_ROOT_PATH: when cross-compiling, the LLVM build directory is
+  # usually outside of the sysroot.
   find_path(CLSPV_LLVM_CMAKE_DIR LLVMConfig.cmake
     PATHS ${CLSPV_LLVM_BINARY_DIR}
-    PATH_SUFFIXES lib${LLVM_LIBDIR_SUFFIX}/cmake/llvm lib/cmake/llvm lib64/cmake/llvm
-    NO_DEFAULT_PATH)
+    PATH_SUFFIXES ${CLSPV_LLVM_CMAKE_SUFFIXES}
+    NO_DEFAULT_PATH
+    NO_CMAKE_FIND_ROOT_PATH)
   if (NOT CLSPV_LLVM_CMAKE_DIR)
     message(FATAL_ERROR "Could not find LLVMConfig.cmake in ${CLSPV_LLVM_BINARY_DIR}, "
                         "specify its directory with CLSPV_LLVM_CMAKE_DIR")
   endif()
   find_path(CLSPV_CLANG_CMAKE_DIR ClangConfig.cmake
     PATHS ${CLSPV_LLVM_BINARY_DIR}
-    PATH_SUFFIXES lib${LLVM_LIBDIR_SUFFIX}/cmake/clang lib/cmake/clang lib64/cmake/clang
-    NO_DEFAULT_PATH)
+    PATH_SUFFIXES ${CLSPV_CLANG_CMAKE_SUFFIXES}
+    NO_DEFAULT_PATH
+    NO_CMAKE_FIND_ROOT_PATH)
   if (NOT CLSPV_CLANG_CMAKE_DIR)
     message(FATAL_ERROR "Could not find ClangConfig.cmake in ${CLSPV_LLVM_BINARY_DIR}, "
                         "specify its directory with CLSPV_CLANG_CMAKE_DIR")
