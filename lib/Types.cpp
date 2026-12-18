@@ -184,6 +184,24 @@ Type *clspv::InferCallArgType(CallInst *call, unsigned operand,
       }
       break;
     }
+    case clspv::Builtins::kCoopMatLoad: {
+      // coop_mat_load(ptr, matrix, layout, stride) -> matrix
+      if (auto *ElemTy = GetCoopMatrixElementType(call->getType())) {
+        return ElemTy;
+      }
+      return nullptr;
+    }
+    case clspv::Builtins::kCoopMatStore: {
+      // coop_mat_store(ptr, matrix, layout, stride) -> void
+      if (call->arg_size() > 1) {
+        if (auto *ElemTy =
+                GetCoopMatrixElementType(call->getArgOperand(1)->getType())) {
+          return ElemTy;
+        }
+        return nullptr;
+      }
+      break;
+    }
     case clspv::Builtins::kBuiltinNone:
       if (!callee->isDeclaration() && operand < callee->arg_size()) {
         // See if the type can be inferred from the use in the called
@@ -924,6 +942,26 @@ bool clspv::IsWriteOnlyImageType(llvm::Type *type) {
   }
 
   return false;
+}
+
+bool clspv::IsCooperativeMatrixType(llvm::Type *type) {
+  // Check for spirv.CooperativeMatrixKHR TargetExtType.
+  if (auto *ext_ty = dyn_cast<TargetExtType>(type)) {
+    if (ext_ty->getName() == "spirv.CooperativeMatrixKHR")
+      return true;
+  }
+  return false;
+}
+
+llvm::Type *clspv::GetCoopMatrixElementType(llvm::Type *type) {
+  // Return the first type parameter (element type) of a cooperative matrix.
+  if (IsCooperativeMatrixType(type)) {
+    auto *targetExtTy = llvm::cast<llvm::TargetExtType>(type);
+    if (targetExtTy->getNumTypeParameters() > 0) {
+      return targetExtTy->getTypeParameter(0);
+    }
+  }
+  return nullptr;
 }
 
 Constant *clspv::GetPlaceholderValue(Type *type) {
