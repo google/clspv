@@ -20,13 +20,13 @@
 // Matrix Type
 // CHECK-DAG: [[acc_ty:%[^ ]+]] = OpTypeCooperativeMatrixKHR [[float]] [[subgroup]] [[dim]] [[dim]] {{%[^ ]+}}
 
-// CHECK: OpCooperativeMatrixLoadKHR [[acc_ty]] {{.*}} {{MakePointerVisible[|]NonPrivatePointer}}
-// CHECK: OpCooperativeMatrixStoreKHR {{.*}} {{MakePointerAvailable[|]NonPrivatePointer}}
+// CHECK: OpCooperativeMatrixLoadKHR [[acc_ty]] {{.*}} {{Aligned[|]NonPrivatePointer}}
+// CHECK: OpCooperativeMatrixStoreKHR {{.*}} {{Aligned[|]NonPrivatePointer}}
 
 typedef float __attribute__((coop_mat(memory_scope_sub_group, 16, 16,
                                       CLK_COOPERATIVE_MATRIX_ACCUMULATOR))) mat_acc_t;
 
-kernel void local_load_store(global float *src_buf, global float *dst_buf) {
+kernel void local_load_store(global float *dst_buf) {
   __local float tile[256];
 
   mat_acc_t m;

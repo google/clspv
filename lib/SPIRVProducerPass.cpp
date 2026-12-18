@@ -487,8 +487,11 @@ struct SPIRVProducerPassImpl {
   SPIRVID GenerateCoopMatInit(CallInst *Call);
   SPIRVID GenerateCoopMatLength(CallInst *Call);
   SPIRVID GetCoopMatPointerOperand(Value *Ptr);
+  void ReportCoopMatError(const llvm::Twine &Msg);
+  // Stride is in bytes for untyped pointers, elements otherwise.
+  SPIRVID GetCoopMatStrideOperand(Value *Ptr, Value *Stride, Type *Component);
   void AppendCoopMatMemoryOperand(SPIRVOperandVec &Ops, Value *Ptr,
-                                  Type *CoopTy, bool IsStore);
+                                  Type *CoopTy);
   SPIRVID getCooperativeMatrixType(llvm::TargetExtType *Ty);
   SPIRVID GenerateInstructionFromCall(CallInst *Call);
   SPIRVID GenerateShuffle2FromCall(Type *Ty, Value *SrcA, Value *SrcB,
@@ -864,10 +867,9 @@ private:
   TypeMapType ImageTypeMap;
   // A unique-vector of LLVM types that map to a SPIR-V type.
   TypeList Types;
-  // Caches the signed/unsigned SPIR-V 32-bit integer types generated for
-  // cooperative matrix accumulators. LLVM's i32 has no signedness, so
-  // getSPIRVType cannot cache these.
-  DenseMap<unsigned, SPIRVID> CoopMatSignedIntTypes;
+  // Guards errors that TypeMap cannot cache (e.g. the missing
+  // -vulkan-memory-model check) so they are only reported once.
+  bool CoopMatErrorReported = false;
   // Maps an LLVM Value pointer to the corresponding SPIR-V Id.
   ValueMapType ValueMap;
   DIFileMap DebugDIFileMap;
@@ -1125,6 +1127,9 @@ bool SPIRVProducerPassImpl::runOnModule(Module &M) {
 
     // Generate SPIRV instructions for function body.
     GenerateFuncBody(F);
+    if (HasError) {
+      return fail_on_error();
+    }
 
     // Generate Function Epilogue.
     GenerateFuncEpilogue();
@@ -3816,8 +3821,7 @@ void SPIRVProducerPassImpl::GenerateModuleInfo() {
     addSPIRVInst<kExtensions>(spv::OpExtension, "SPV_KHR_integer_dot_product");
   }
 
-  // SPV_KHR_cooperative_matrix extension is required for cooperative matrix
-  // operations. Added when CapabilityCooperativeMatrixKHR is present.
+  // SPV_KHR_cooperative_matrix is required for cooperative matrix operations.
   if (CapabilitySet.count(spv::CapabilityCooperativeMatrixKHR)) {
     addSPIRVInst<kExtensions>(spv::OpExtension, "SPV_KHR_cooperative_matrix");
   }
@@ -4222,6 +4226,10 @@ void SPIRVProducerPassImpl::GenerateFuncBody(Function &F) {
     for (Instruction &I : BB) {
       if (!isa<AllocaInst>(I)) {
         GenerateInstruction(I);
+        // Stop at the first error: later instructions may use invalid ids.
+        if (HasError) {
+          return;
+        }
       }
     }
   }
@@ -5673,9 +5681,6 @@ SPIRVID SPIRVProducerPassImpl::GenerateInstructionFromCall(CallInst *Call) {
   } else if (BUILTIN_IN_GROUP(func_type, SubgroupsKHR)) {
     return GenerateSubgroupInstruction(Call, func_info);
   } else if (BUILTIN_IN_GROUP(func_type, CooperativeMatrix)) {
-    // Dispatch to cooperative matrix instruction generator.
-    // Clang frontend emits __spirv_CooperativeMatrix*KHR intrinsic calls
-    // that are mapped to builtin types via BuiltinsMap.inc.
     return GenerateCooperativeMatrixInstruction(Call, func_info);
   }
 
@@ -7892,6 +7897,7 @@ void SPIRVProducerPassImpl::WriteSPIRVBinary(
     case spv::OpBitcast:
     case spv::OpBitReverse:
     case spv::OpFNegate:
+    case spv::OpSNegate:
     case spv::OpIAdd:
     case spv::OpIAddCarry:
     case spv::OpFAdd:
@@ -9156,25 +9162,16 @@ void SPIRVProducerPassImpl::GeneratePrintfReflection() {
 
 SPIRVID
 SPIRVProducerPassImpl::getCooperativeMatrixType(TargetExtType *CoopMatTy) {
-  // Cooperative matrix type generation and instruction emission.
-  // Note: the result is cached by getSPIRVType's TypeMap; this function must
-  // not be called directly except through getSPIRVType.
-
   addCapability(spv::CapabilityCooperativeMatrixKHR);
 
-  // SPV_KHR_cooperative_matrix requires the Vulkan memory model: the
-  // CooperativeMatrixKHR capability depends on VulkanMemoryModel, so a
-  // module using cooperative matrices cannot be validated without it.
+  // The CooperativeMatrixKHR capability depends on the Vulkan memory model.
+  // getSPIRVType does not cache the failure, so report it only once.
   if (!clspv::Option::VulkanMemoryModel()) {
-    std::string err_msg =
-        "error: cooperative matrix requires the Vulkan memory model; "
-        "re-run with -vulkan-memory-model\n";
-    if (OutputLog) {
-      OutputLog->append(err_msg);
-    } else {
-      errs() << err_msg;
+    if (!CoopMatErrorReported) {
+      CoopMatErrorReported = true;
+      ReportCoopMatError("cooperative matrix requires the Vulkan memory "
+                         "model; re-run with -vulkan-memory-model");
     }
-    HasError = true;
     return SPIRVID();
   }
 
@@ -9184,29 +9181,10 @@ SPIRVProducerPassImpl::getCooperativeMatrixType(TargetExtType *CoopMatTy) {
   uint32_t Cols = CoopMatTy->getIntParameter(2);
   unsigned Use = CoopMatTy->getIntParameter(3);
 
-  const unsigned kUseAccumulator = 2;
-  SPIRVID ComponentType;
-  if (ElemTy->isIntegerTy() && ElemTy->getIntegerBitWidth() == 32) {
-    // For 32bit integers, we must ensure the Accumulator is SIGNED
-    // to satisfy Vulkan hardware requirements (SINT32).
-    bool forceSigned = (Use == kUseAccumulator);
-    uint32_t signedness = forceSigned ? 1u : 0u;
-
-    uint32_t cacheKey = (32 << 1) | signedness;
-    auto typeIt = CoopMatSignedIntTypes.find(cacheKey);
-
-    if (typeIt != CoopMatSignedIntTypes.end()) {
-      ComponentType = typeIt->second;
-    } else {
-      SPIRVOperandVec IntOps;
-      IntOps << 32u << signedness;
-      ComponentType = addSPIRVInst<kTypes>(spv::OpTypeInt, IntOps);
-      CoopMatSignedIntTypes[cacheKey] = ComponentType;
-    }
-  } else {
-    // Fallback for non 32bit integers or floating point types
-    ComponentType = getSPIRVType(ElemTy);
-  }
+  // LLVM integer types are signless, so the SPIR-V component type carries no
+  // signedness; use the regular type cache so i32 matrices share the module's
+  // OpTypeInt. Signed components are declared via the mulAdd operands instead.
+  SPIRVID ComponentType = getSPIRVType(ElemTy);
 
   SPIRVID ScopeID = getSPIRVInt32Constant(Scope);
   SPIRVID RowsID = getSPIRVInt32Constant(Rows);
@@ -9215,6 +9193,16 @@ SPIRVProducerPassImpl::getCooperativeMatrixType(TargetExtType *CoopMatTy) {
   SPIRVOperandVec Ops;
   Ops << ComponentType << ScopeID << RowsID << ColsID << UseID;
   return addSPIRVInst<kTypes>(spv::OpTypeCooperativeMatrixKHR, Ops);
+}
+
+void SPIRVProducerPassImpl::ReportCoopMatError(const llvm::Twine &Msg) {
+  std::string err_msg = ("error: " + Msg + "\n").str();
+  if (OutputLog) {
+    OutputLog->append(err_msg);
+  } else {
+    errs() << err_msg;
+  }
+  HasError = true;
 }
 
 SPIRVID
@@ -9264,17 +9252,16 @@ SPIRVID SPIRVProducerPassImpl::GetCoopMatPointerOperand(Value *Ptr) {
   case spv::StorageClassWorkgroup:
     break;
   default:
-    llvm_unreachable("cooperative matrix load/store requires a StorageBuffer, "
-                     "PhysicalStorageBuffer or Workgroup "
-                     "pointer");
+    // Clang does not reject other address spaces yet.
+    ReportCoopMatError("coop_mat_load/store requires a pointer in the "
+                       "global or local address space");
+    return SPIRVID();
   }
 
   SPIRVID PtrID = getSPIRVValue(Ptr);
 
-  // SPIR-V requires the pointee type of the pointer operand to be a scalar
-  // or vector. Decay pointers to arrays (e.g. a __local array) to their
-  // element type with a zero-index OpAccessChain. Untyped pointers have no
-  // pointee type and need no decay.
+  // The pointee must be a scalar or vector; decay arrays with a zero-index
+  // OpAccessChain. Untyped pointers have no pointee type.
   if (Option::UntypedPointerAddressSpace(ASpace))
     return PtrID;
 
@@ -9282,72 +9269,97 @@ SPIRVID SPIRVProducerPassImpl::GetCoopMatPointerOperand(Value *Ptr) {
   if (!isa_and_nonnull<ArrayType>(Pointee))
     return PtrID;
 
+  // One zero index per array layer.
   Type *ElemTy = Pointee;
-  while (auto *ArrTy = dyn_cast<ArrayType>(ElemTy))
+  unsigned Layers = 0;
+  while (auto *ArrTy = dyn_cast<ArrayType>(ElemTy)) {
     ElemTy = ArrTy->getElementType();
+    ++Layers;
+  }
 
   SPIRVOperandVec Ops;
-  Ops << getSPIRVPointerType(Ptr->getType(), ElemTy) << PtrID
-      << getSPIRVInt32Constant(0);
+  Ops << getSPIRVPointerType(Ptr->getType(), ElemTy) << PtrID;
+  for (unsigned I = 0; I != Layers; ++I)
+    Ops << getSPIRVInt32Constant(0);
   return addSPIRVInst(spv::OpAccessChain, Ops);
 }
 
 void SPIRVProducerPassImpl::AppendCoopMatMemoryOperand(SPIRVOperandVec &Ops,
-                                                       Value *Ptr, Type *CoopTy,
-                                                       bool IsStore) {
+                                                       Value *Ptr,
+                                                       Type *CoopTy) {
   const spv::StorageClass sc = GetStorageClass(GetPointerAddressSpace(Ptr));
 
-  if (sc == spv::StorageClassWorkgroup) {
-    Ops << static_cast<uint32_t>(
-               spv::MemoryAccessNonPrivatePointerMask |
-               (IsStore ? spv::MemoryAccessMakePointerAvailableMask
-                        : spv::MemoryAccessMakePointerVisibleMask))
-        << getSPIRVInt32Constant(spv::ScopeWorkgroup);
-    return;
+  // Same operands as regular loads/stores under the Vulkan memory model:
+  // Aligned|NonPrivatePointer, with availability left to barriers.
+  Type *Component = cast<TargetExtType>(CoopTy)->getTypeParameter(0);
+  const DataLayout &DL = module->getDataLayout();
+  uint64_t align = DL.getABITypeAlign(Component).value();
+
+  if (sc == spv::StorageClassPhysicalStorageBuffer) {
+    // VUID-StandaloneSpirv-PhysicalStorageBuffer64-06314: Aligned must cover
+    // the largest scalar in the pointee, which can be wider than the
+    // component type.
+    Type *Pointee = InferType(Ptr, module->getContext(), &InferredTypeCache);
+    while (isa_and_nonnull<ArrayType>(Pointee))
+      Pointee = cast<ArrayType>(Pointee)->getElementType();
+    if (Pointee && Pointee->isSized())
+      align = std::max<uint64_t>(align, DL.getTypeStoreSize(Pointee));
   }
 
-  if (sc == spv::StorageClassStorageBuffer ||
-      sc == spv::StorageClassPhysicalStorageBuffer) {
-    Type *Component = cast<TargetExtType>(CoopTy)->getTypeParameter(0);
-    const DataLayout &DL = module->getDataLayout();
-    uint64_t align = DL.getABITypeAlign(Component).value();
-    align = std::max<uint64_t>(align, Ptr->getPointerAlignment(DL).value());
+  align = std::max<uint64_t>(align, Ptr->getPointerAlignment(DL).value());
 
-    Ops << static_cast<uint32_t>(spv::MemoryAccessNonPrivatePointerMask |
-                                 spv::MemoryAccessAlignedMask)
-        << static_cast<uint32_t>(align);
-    return;
+  Ops << static_cast<uint32_t>(spv::MemoryAccessNonPrivatePointerMask |
+                               spv::MemoryAccessAlignedMask)
+      << static_cast<uint32_t>(align);
+}
+
+SPIRVID SPIRVProducerPassImpl::GetCoopMatStrideOperand(Value *Ptr,
+                                                       Value *Stride,
+                                                       Type *Component) {
+  // Stride is in bytes for untyped pointers; the frontend passes elements.
+  if (!Option::UntypedPointerAddressSpace(GetPointerAddressSpace(Ptr)))
+    return getSPIRVValue(Stride);
+
+  const DataLayout &DL = module->getDataLayout();
+  uint64_t ComponentSize = DL.getTypeStoreSize(Component);
+
+  if (auto *ConstStride = dyn_cast<ConstantInt>(Stride)) {
+    APInt Scaled = ConstStride->getValue() * ComponentSize;
+    return getSPIRVValue(ConstantInt::get(ConstStride->getType(), Scaled));
   }
+
+  Constant *Size = ConstantInt::get(Stride->getType(), ComponentSize);
+  SPIRVOperandVec Ops;
+  Ops << getSPIRVType(Stride->getType()) << Stride << Size;
+  return addSPIRVInst(spv::OpIMul, Ops);
 }
 
 SPIRVID SPIRVProducerPassImpl::GenerateCoopMatLoad(CallInst *Call) {
-  // OpCooperativeMatrixLoadKHR: (ResultType, Pointer, Layout, Stride,
-  // MemoryAccess)
   Value *Ptr = Call->getArgOperand(0);
   Type *CoopTy = Call->getType();
 
   SPIRVOperandVec Ops;
-  Ops << getSPIRVType(CoopTy)          // Result Type
-      << GetCoopMatPointerOperand(Ptr) // Pointer
-      << Call->getArgOperand(1)        // Memory Layout <id>
-      << Call->getArgOperand(2);       // Stride <id>, in ELEMENTS
+  Ops << getSPIRVType(CoopTy) << GetCoopMatPointerOperand(Ptr)
+      << Call->getArgOperand(1)
+      << GetCoopMatStrideOperand(
+             Ptr, Call->getArgOperand(2),
+             cast<TargetExtType>(CoopTy)->getTypeParameter(0));
 
-  AppendCoopMatMemoryOperand(Ops, Ptr, CoopTy, /*IsStore=*/false);
+  AppendCoopMatMemoryOperand(Ops, Ptr, CoopTy);
   return addSPIRVInst(spv::OpCooperativeMatrixLoadKHR, Ops);
 }
 
 SPIRVID SPIRVProducerPassImpl::GenerateCoopMatStore(CallInst *Call) {
-  // coop_mat_store(ptr, obj, layout, stride) -> OpCooperativeMatrixStoreKHR
   Value *Ptr = Call->getArgOperand(0);
   Value *Obj = Call->getArgOperand(1);
 
   SPIRVOperandVec Ops;
-  Ops << GetCoopMatPointerOperand(Ptr) // Pointer
-      << Obj                           // Object (the matrix)
-      << Call->getArgOperand(2)        // Memory Layout <id>
-      << Call->getArgOperand(3);       // Stride <id>, in ELEMENTS
+  Ops << GetCoopMatPointerOperand(Ptr) << Obj << Call->getArgOperand(2)
+      << GetCoopMatStrideOperand(
+             Ptr, Call->getArgOperand(3),
+             cast<TargetExtType>(Obj->getType())->getTypeParameter(0));
 
-  AppendCoopMatMemoryOperand(Ops, Ptr, Obj->getType(), /*IsStore=*/true);
+  AppendCoopMatMemoryOperand(Ops, Ptr, Obj->getType());
   return addSPIRVInst(spv::OpCooperativeMatrixStoreKHR, Ops);
 }
 
@@ -9363,36 +9375,20 @@ SPIRVID SPIRVProducerPassImpl::GenerateCoopMatMulAdd(CallInst *Call) {
   Value *MatB = Call->getArgOperand(1);
   Value *MatC = Call->getArgOperand(2);
 
-  // Operand 3 is an optional bitmask of coop_matrix_operands_t emitted by
-  // the frontend (0 when the OpenCL call omits it). It is a mask of
-  // CooperativeMatrixOperands bits, allowing independent signedness for A
-  // and B (MatrixASignedComponentsKHR = 0x1, MatrixBSignedComponentsKHR =
-  // 0x2), and also carries the saturating accumulation request
-  // (SaturatingAccumulationKHR = 0x10), so it is passed through as-is.
+  // Optional coop_matrix_operands_t bitmask, forwarded verbatim: the SPIR-V
+  // component types carry no signedness, so these bits are the only way to
+  // request signed components or saturating accumulation. Omitted = NONE.
   uint32_t operands = 0;
   if (Call->arg_size() > 3) {
     auto *Mask = dyn_cast<ConstantInt>(Call->getArgOperand(3));
     if (!Mask) {
-      Call->print(errs());
-      llvm_unreachable("coop_mat_mulAdd operands mask must be constant");
+      // The operand is an instruction literal; Clang does not reject
+      // variable masks yet.
+      ReportCoopMatError("coop_mat_mulAdd operands must be a constant "
+                         "coop_matrix_operands_t value");
+      return SPIRVID();
     }
     operands = static_cast<uint32_t>(Mask->getZExtValue());
-  }
-
-  // The C and Result matrices use the accumulator type, which is always
-  // emitted as a signed 32-bit integer (see getCooperativeMatrixType) to
-  // match the Vulkan implementation properties, so their signedness is
-  // derived from the type itself rather than the caller-provided mask.
-  auto isSignedInt32Accumulator = [](Value *V) {
-    auto *T = dyn_cast<TargetExtType>(V->getType());
-    // Int parameter 3 is the use: 2 == CLK_COOPERATIVE_MATRIX_ACCUMULATOR.
-    return T && T->getTypeParameter(0)->isIntegerTy(32) &&
-           T->getIntParameter(3) == 2;
-  };
-  if (isSignedInt32Accumulator(MatC)) {
-    operands |=
-        spv::CooperativeMatrixOperandsMatrixCSignedComponentsKHRMask |
-        spv::CooperativeMatrixOperandsMatrixResultSignedComponentsKHRMask;
   }
 
   SPIRVOperandVec Ops;
@@ -9405,11 +9401,8 @@ SPIRVID SPIRVProducerPassImpl::GenerateCoopMatMulAdd(CallInst *Call) {
 SPIRVID
 SPIRVProducerPassImpl::GenerateCoopMatBinaryOp(CallInst *Call,
                                                Builtins::BuiltinType OpType) {
-  // coop_mat_binary_add/sub/mul/div(matrix, matrix) -> OpFAdd/OpIAdd/etc.
-  // The frontend emits a distinct __spirv_* intrinsic per element type and
-  // signedness (e.g. __spirv_FDiv for floating point, __spirv_SDiv for
-  // signed and __spirv_UDiv for unsigned integers), so the SPIR-V opcode
-  // is selected by the intrinsic rather than the element type.
+  // The frontend emits one intrinsic per signedness (e.g. SDiv vs UDiv), so
+  // the intrinsic picks the opcode.
   auto *RetTy = dyn_cast<TargetExtType>(Call->getType());
   if (!RetTy || !IsCooperativeMatrixType(RetTy)) {
     Call->print(errs());
@@ -9454,10 +9447,8 @@ SPIRVProducerPassImpl::GenerateCoopMatBinaryOp(CallInst *Call,
 }
 
 SPIRVID SPIRVProducerPassImpl::GenerateCoopMatScalarMul(CallInst *Call) {
-  // coop_mat_scalar_mul(matrix, scalar) -> OpIMul/OpFMul on the matrix and
-  // a splat of the scalar. The frontend passes an additional i1 flag
-  // recording the scalar signedness; it is not needed here because OpIMul
-  // is sign-agnostic.
+  // Splat the scalar into a matrix and multiply. The frontend's extra i1
+  // signedness flag is irrelevant: OpIMul is sign-agnostic.
   auto *RetTy = dyn_cast<TargetExtType>(Call->getType());
   if (!RetTy || !IsCooperativeMatrixType(RetTy)) {
     Call->print(errs());
@@ -9478,9 +9469,7 @@ SPIRVID SPIRVProducerPassImpl::GenerateCoopMatScalarMul(CallInst *Call) {
 }
 
 SPIRVID SPIRVProducerPassImpl::GenerateCoopMatUnaryNeg(CallInst *Call) {
-  // Unary negation of a matrix: __spirv_FNegate/__spirv_SNegate ->
-  // OpFNegate/OpSNegate. The frontend emits __spirv_SNegate for matrices
-  // with integer components and __spirv_FNegate for floating point.
+  // The frontend emits SNegate for integer matrices and FNegate for floats.
   auto *RetTy = dyn_cast<TargetExtType>(Call->getType());
   if (!RetTy || !IsCooperativeMatrixType(RetTy)) {
     Call->print(errs());
@@ -9497,32 +9486,46 @@ SPIRVID SPIRVProducerPassImpl::GenerateCoopMatUnaryNeg(CallInst *Call) {
 }
 
 SPIRVID SPIRVProducerPassImpl::GenerateCoopMatInit(CallInst *Call) {
-  // coop_mat_init(dest, value) -> OpConstantComposite / OpConstantNull /
-  // OpCompositeConstruct. The frontend lowers the value argument to a
-  // __spirv_CompositeConstruct call returning the matrix.
   auto *RetTy = dyn_cast<TargetExtType>(Call->getType());
   if (!RetTy || !IsCooperativeMatrixType(RetTy)) {
     Call->print(errs());
     llvm_unreachable("coop_mat_init must return a cooperative matrix type");
   }
-  SPIRVOperandVec Ops;
-  Ops << getSPIRVType(Call->getType());
+  Value *Arg = Call->getArgOperand(0);
 
-  if (auto *C = dyn_cast<Constant>(Call->getArgOperand(0))) {
+  // Clang accepts any matrix or scalar here, but SPIR-V composites require
+  // an exact component match and there is no matrix conversion, so only
+  // same-type matrices and matching scalars can be lowered.
+  if (IsCooperativeMatrixType(Arg->getType())) {
+    if (Arg->getType() != Call->getType()) {
+      ReportCoopMatError("coop_mat_init requires a source matrix of the "
+                         "same type as the destination");
+      return SPIRVID();
+    }
+    return getSPIRVValue(Arg);
+  }
+  if (Arg->getType() != RetTy->getTypeParameter(0)) {
+    ReportCoopMatError("coop_mat_init requires a scalar matching the matrix "
+                       "component type");
+    return SPIRVID();
+  }
+
+  SPIRVOperandVec Ops;
+  Ops << getSPIRVType(RetTy);
+
+  if (auto *C = dyn_cast<Constant>(Arg)) {
     if (C->isNullValue())
       return addSPIRVInst<kConstants>(spv::OpConstantNull, Ops);
-    Ops << Call->getArgOperand(0);
+    Ops << Arg;
     return addSPIRVInst<kConstants>(spv::OpConstantComposite, Ops);
   }
 
-  Ops << Call->getArgOperand(0);
+  Ops << Arg;
   return addSPIRVInst(spv::OpCompositeConstruct, Ops);
 }
 
 SPIRVID SPIRVProducerPassImpl::GenerateCoopMatLength(CallInst *Call) {
-  // coop_mat_length(matrix) -> OpCooperativeMatrixLengthKHR
-  // Returns the implementation dependent number of components accessible
-  // to each invocation in the subgroup.
+  // Number of components accessible to each invocation in the subgroup.
   SPIRVID ResultType = getSPIRVType(Call->getType());
   Value *Matrix = Call->getArgOperand(0);
   auto *MatTy = dyn_cast<TargetExtType>(Matrix->getType());

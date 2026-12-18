@@ -11,12 +11,12 @@
 
 // CHECK-DAG: [[uint:%[^ ]+]] = OpTypeInt 32 0
 // CHECK-DAG: [[u8:%[^ ]+]] = OpTypeInt 8 0
-// CHECK-DAG: [[i32:%[^ ]+]] = OpTypeInt 32 1
 
 // CHECK-DAG: [[mat_a_ty:%[^ ]+]] = OpTypeCooperativeMatrixKHR [[u8]] {{%[^ ]+}} {{%[^ ]+}} {{%[^ ]+}} {{%[^ ]+}}
-// CHECK-DAG: [[acc_ty:%[^ ]+]] = OpTypeCooperativeMatrixKHR [[i32]] {{%[^ ]+}} {{%[^ ]+}} {{%[^ ]+}} {{%[^ ]+}}
+// CHECK-DAG: [[acc_ty:%[^ ]+]] = OpTypeCooperativeMatrixKHR [[uint]] {{%[^ ]+}} {{%[^ ]+}} {{%[^ ]+}} {{%[^ ]+}}
 
-// CHECK: OpCooperativeMatrixMulAddKHR [[acc_ty]] {{%[^ ]+}} {{%[^ ]+}} {{%[^ ]+}} {{.*}}MatrixCSignedComponentsKHR{{.*}}MatrixResultSignedComponentsKHR{{.*}}
+// Omitted operands mean no signed components: no trailing operands literal.
+// CHECK: OpCooperativeMatrixMulAddKHR [[acc_ty]] {{%[^ ]+}} {{%[^ ]+}} {{%[^ ]+}}{{$}}
 
 // CHECK: OpCooperativeMatrixStoreKHR
 
@@ -24,13 +24,13 @@ typedef uchar __attribute__((coop_mat(memory_scope_sub_group, 16, 16,
                                       CLK_COOPERATIVE_MATRIX_A))) mat_a_t;
 typedef uchar __attribute__((coop_mat(memory_scope_sub_group, 16, 16,
                                       CLK_COOPERATIVE_MATRIX_B))) mat_b_t;
-typedef int __attribute__((coop_mat(memory_scope_sub_group, 16, 16,
-                                    CLK_COOPERATIVE_MATRIX_ACCUMULATOR))) mat_acc_t;
+typedef uint __attribute__((coop_mat(memory_scope_sub_group, 16, 16,
+                                     CLK_COOPERATIVE_MATRIX_ACCUMULATOR))) mat_acc_t;
 
 kernel void matmul_u8(global uchar *a_buf,
                       global uchar *b_buf,
-                      global int *c_buf,
-                      global int *out_buf,
+                      global uint *c_buf,
+                      global uint *out_buf,
                       const uint a_stride,
                       const uint b_stride,
                       const uint c_stride,

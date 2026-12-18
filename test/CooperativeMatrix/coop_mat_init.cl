@@ -13,7 +13,7 @@
 // CHECK-DAG: [[float:%[^ ]+]] = OpTypeFloat 32
 // CHECK-DAG: [[acc_ty:%[^ ]+]] = OpTypeCooperativeMatrixKHR [[float]] {{%[^ ]+}} {{%[^ ]+}} {{%[^ ]+}} {{%[^ ]+}}
 
-// Init Logic:
+// CHECK-DAG: OpConstantComposite [[acc_ty]]{{.*}}
 // CHECK-DAG: OpCompositeConstruct [[acc_ty]]{{.*}}
 
 // CHECK: OpCooperativeMatrixStoreKHR

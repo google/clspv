@@ -10,6 +10,7 @@
 #pragma OPENCL EXTENSION cl_khr_cooperative_matrix : enable
 
 // ERR: error: cooperative matrix requires the Vulkan memory model; re-run with -vulkan-memory-model
+// ERR-NOT: error: cooperative matrix requires the Vulkan memory model
 
 typedef float __attribute__((coop_mat(memory_scope_sub_group, 16, 16,
                                       CLK_COOPERATIVE_MATRIX_ACCUMULATOR))) mat_acc_t;

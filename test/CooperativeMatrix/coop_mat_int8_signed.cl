@@ -9,7 +9,7 @@
 // CHECK-DAG: OpCapability VulkanMemoryModel{{$}}
 // CHECK-DAG: OpExtension "SPV_KHR_cooperative_matrix"
 // CHECK-DAG: [[i8:%[^ ]+]] = OpTypeInt 8 0
-// CHECK-DAG: [[i32:%[^ ]+]] = OpTypeInt 32 1
+// CHECK-DAG: [[i32:%[^ ]+]] = OpTypeInt 32 0
 // CHECK-DAG: OpTypeCooperativeMatrixKHR [[i8]]
 // CHECK-DAG: [[acc_ty:%[^ ]+]] = OpTypeCooperativeMatrixKHR [[i32]]
 // CHECK: OpCooperativeMatrixMulAddKHR [[acc_ty]] {{%[^ ]+}} {{%[^ ]+}} {{%[^ ]+}} {{.*}}MatrixASignedComponentsKHR{{.*}}MatrixBSignedComponentsKHR{{.*}}MatrixCSignedComponentsKHR{{.*}}MatrixResultSignedComponentsKHR{{.*}}
@@ -40,11 +40,12 @@ kernel void matmul_i8(global char *a_buf, global char *b_buf,
   a = coop_mat_load(a_buf, a, CLK_COOPERATIVE_MATRIX_LAYOUT_ROW_MAJOR, a_stride);
   b = coop_mat_load(b_buf, b, CLK_COOPERATIVE_MATRIX_LAYOUT_ROW_MAJOR, b_stride);
 
-  // Signedness of the A and B components is declared with the operands
-  // bitmask; C and Result follow the signed accumulator type.
+  // Signedness is declared only via the operands bitmask.
   c = coop_mat_mulAdd(a, b, c,
                       CLK_COOPERATIVE_MATRIX_OPERAND_MATRIX_A_SIGNED |
-                          CLK_COOPERATIVE_MATRIX_OPERAND_MATRIX_B_SIGNED);
+                          CLK_COOPERATIVE_MATRIX_OPERAND_MATRIX_B_SIGNED |
+                          CLK_COOPERATIVE_MATRIX_OPERAND_MATRIX_C_SIGNED |
+                          CLK_COOPERATIVE_MATRIX_OPERAND_MATRIX_RESULT_SIGNED);
 
   coop_mat_store(out_buf, c, CLK_COOPERATIVE_MATRIX_LAYOUT_ROW_MAJOR,
                  out_stride);
