@@ -14,7 +14,7 @@
 
 #include <vector>
 
-#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/Instructions.h"
@@ -265,48 +265,140 @@ void NormalizeVariableUsers(GlobalVariable *GV) {
 
 namespace clspv {
 
-bool IsRehomedPrivatePointer(const llvm::Value *Ptr) {
-  if (!Ptr->getType()->isPointerTy()) {
+bool IsRehomedPrivatePointer(const llvm::Value *Ptr,
+                             const llvm::CallBase *CallContext,
+                             llvm::DenseMap<const llvm::Value *, bool> *Cache) {
+  if (!Ptr || !Ptr->getType()->isPointerTy()) {
     return false;
   }
   unsigned AS = Ptr->getType()->getPointerAddressSpace();
   if (AS != AddressSpace::Global && AS != AddressSpace::Constant) {
     return false;
   }
-  SmallPtrSet<const Value *, 8> Visited;
-  SmallVector<const Value *, 4> Worklist;
-  Worklist.push_back(Ptr);
+  if (!CallContext && Cache) {
+    auto It = Cache->find(Ptr);
+    if (It != Cache->end()) {
+      return It->second;
+    }
+  }
+
+  constexpr int kNoContext = -1;
+  // Cap tracked call contexts so deep or wide call graphs stay bounded;
+  // exceeding the cap (or hitting a recursive call cycle) conservatively falls
+  // back to context-insensitive tracing.
+  constexpr size_t kMaxCallContexts = 64;
+  struct ContextNode {
+    const CallBase *Call;
+    int Parent;
+  };
+  SmallVector<ContextNode, 8> Contexts;
+  int InitCtx = kNoContext;
+  if (CallContext) {
+    Contexts.push_back({CallContext, kNoContext});
+    InitCtx = 0;
+  }
+  auto pushContext = [&](const CallBase *CB, int Parent) -> int {
+    for (int C = Parent; C >= 0; C = Contexts[C].Parent) {
+      if (Contexts[C].Call == CB) {
+        return kNoContext;
+      }
+    }
+    if (Contexts.size() >= kMaxCallContexts) {
+      return kNoContext;
+    }
+    int Id = static_cast<int>(Contexts.size());
+    Contexts.push_back({CB, Parent});
+    return Id;
+  };
+
+  SmallDenseSet<std::pair<const Value *, int>, 16> Visited;
+  SmallVector<std::pair<const Value *, int>, 8> Worklist;
+  Worklist.push_back({Ptr, InitCtx});
+
+  bool Found = false;
   while (!Worklist.empty()) {
-    const Value *Cur = Worklist.pop_back_val();
-    SmallVector<const Value *, 4> Objects;
-    getUnderlyingObjects(Cur, Objects, /*LI=*/nullptr, /*MaxLookup=*/0);
-    for (const Value *Obj : Objects) {
-      if (!Visited.insert(Obj).second) {
+    auto [Cur, Ctx] = Worklist.pop_back_val();
+    if (!Cur || !Cur->getType()->isPointerTy()) {
+      continue;
+    }
+    if (Ctx == kNoContext && Cache) {
+      auto It = Cache->find(Cur);
+      if (It != Cache->end()) {
+        if (It->second) {
+          Found = true;
+          break;
+        }
         continue;
       }
-      if (const auto *GV = dyn_cast<GlobalVariable>(Obj)) {
-        if (GV->getType()->getAddressSpace() == AddressSpace::Constant &&
-            !Option::ModuleConstantsInStorageBuffer()) {
-          return true;
-        }
-        if (IsCompilerGeneratedConstVar(*GV)) {
-          return true;
-        }
-      } else if (const auto *Arg = dyn_cast<Argument>(Obj)) {
-        const Function *F = Arg->getParent();
-        if (F->getCallingConv() != CallingConv::SPIR_KERNEL) {
+    }
+    if (!Visited.insert({Cur, Ctx}).second) {
+      continue;
+    }
+    if (const auto *GV = dyn_cast<GlobalVariable>(Cur)) {
+      if ((GV->getType()->getAddressSpace() == AddressSpace::Constant &&
+           !Option::ModuleConstantsInStorageBuffer()) ||
+          IsCompilerGeneratedConstVar(*GV)) {
+        Found = true;
+        break;
+      }
+      continue;
+    }
+    if (const auto *Arg = dyn_cast<Argument>(Cur)) {
+      const Function *F = Arg->getParent();
+      if (F->getCallingConv() != CallingConv::SPIR_KERNEL) {
+        if (Ctx >= 0 && Contexts[Ctx].Call->getCalledFunction() == F) {
+          if (Arg->getArgNo() < Contexts[Ctx].Call->arg_size()) {
+            Worklist.push_back(
+                {Contexts[Ctx].Call->getArgOperand(Arg->getArgNo()),
+                 Contexts[Ctx].Parent});
+          }
+        } else {
           for (const User *U : F->users()) {
-            if (const auto *Call = dyn_cast<CallInst>(U)) {
-              if (Call->getCalledFunction() == F) {
-                Worklist.push_back(Call->getArgOperand(Arg->getArgNo()));
+            if (const auto *Call = dyn_cast<CallBase>(U)) {
+              if (Call->getCalledFunction() == F &&
+                  Arg->getArgNo() < Call->arg_size()) {
+                Worklist.push_back(
+                    {Call->getArgOperand(Arg->getArgNo()), kNoContext});
               }
             }
           }
         }
       }
+      continue;
+    }
+    if (const auto *CB = dyn_cast<CallBase>(Cur)) {
+      const Function *Callee = CB->getCalledFunction();
+      if (Callee && !Callee->isDeclaration() &&
+          Callee->getReturnType()->isPointerTy()) {
+        int NextCtx = pushContext(CB, Ctx);
+        for (const BasicBlock &CBB : *Callee) {
+          if (const auto *RI = dyn_cast<ReturnInst>(CBB.getTerminator())) {
+            Worklist.push_back({RI->getReturnValue(), NextCtx});
+          }
+        }
+        continue;
+      }
+    }
+    if (const auto *SI = dyn_cast<SelectInst>(Cur)) {
+      Worklist.push_back({SI->getTrueValue(), Ctx});
+      Worklist.push_back({SI->getFalseValue(), Ctx});
+      continue;
+    }
+    if (const auto *PN = dyn_cast<PHINode>(Cur)) {
+      for (const Value *Inc : PN->incoming_values()) {
+        Worklist.push_back({Inc, Ctx});
+      }
+      continue;
+    }
+    const Value *Stripped = getUnderlyingObject(Cur, /*MaxLookup=*/1);
+    if (Stripped != Cur) {
+      Worklist.push_back({Stripped, Ctx});
     }
   }
-  return false;
+  if (!CallContext && Cache) {
+    (*Cache)[Ptr] = Found;
+  }
+  return Found;
 }
 
 void NormalizeGlobalVariables(Module &M) {

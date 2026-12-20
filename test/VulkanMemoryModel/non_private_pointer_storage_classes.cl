@@ -15,18 +15,18 @@
 
 // RUN: clspv %target %s -o %t.spv -vulkan-memory-model -spv-version=1.3 -DCONST_PHI_TEST
 // RUN: spirv-dis -o %t2.spvasm %t.spv
-// RUN: FileCheck %s --check-prefix=CONST_PHI < %t2.spvasm
-// RUN: spirv-val --target-env vulkan1.1 --relax-logical-pointer %t.spv
+// RUN: FileCheck %s --check-prefix=CONST_PHI --implicit-check-not="OpPhi %_ptr_Private" --implicit-check-not="OpSelect %_ptr_Private" < %t2.spvasm
+// RUN: spirv-val --target-env vulkan1.1 %t.spv
 
 // RUN: clspv %target %s -o %t.spv -vulkan-memory-model -spv-version=1.3 -DCONST_LOOP_PHI_TEST
 // RUN: spirv-dis -o %t2.spvasm %t.spv
-// RUN: FileCheck %s --check-prefixes=CONST_LOOP_PHI,CONST_LOOP_PHI_VMM < %t2.spvasm
-// RUN: spirv-val --target-env vulkan1.1 --relax-logical-pointer %t.spv
+// RUN: FileCheck %s --check-prefixes=CONST_LOOP_PHI,CONST_LOOP_PHI_VMM --implicit-check-not="OpPhi %_ptr_Private" --implicit-check-not="OpSelect %_ptr_Private" < %t2.spvasm
+// RUN: spirv-val --target-env vulkan1.1 %t.spv
 
 // RUN: clspv %target %s -o %t.spv -DCONST_LOOP_PHI_TEST
 // RUN: spirv-dis -o %t2.spvasm %t.spv
-// RUN: FileCheck %s --check-prefix=CONST_LOOP_PHI < %t2.spvasm
-// RUN: spirv-val --target-env vulkan1.0 --relax-logical-pointer %t.spv
+// RUN: FileCheck %s --check-prefix=CONST_LOOP_PHI --implicit-check-not="OpPhi %_ptr_Private" --implicit-check-not="OpSelect %_ptr_Private" < %t2.spvasm
+// RUN: spirv-val --target-env vulkan1.0 %t.spv
 
 // CHECK: OpCapability VulkanMemoryModel
 // CHECK: OpMemoryModel Logical Vulkan
@@ -88,17 +88,20 @@
 
 // CONST_PHI: [[uint:%[a-zA-Z0-9_]+]] = OpTypeInt 32 0
 // CONST_PHI: [[ptr_priv:%[a-zA-Z0-9_]+]] = OpTypePointer Private [[uint]]
-// CONST_PHI: [[priv_phi:%[a-zA-Z0-9_]+]] = OpPhi [[ptr_priv]]
-// CONST_PHI: OpLoad [[uint]] [[priv_phi]] Aligned 4{{$}}
+// CONST_PHI: [[priv_ptr1:%[a-zA-Z0-9_]+]] = OpAccessChain [[ptr_priv]]
+// CONST_PHI: [[priv_ptr2:%[a-zA-Z0-9_]+]] = OpAccessChain [[ptr_priv]]
+// CONST_PHI: OpLoad [[uint]] [[priv_ptr1]] Aligned 4{{$}}
+// CONST_PHI: OpLoad [[uint]] [[priv_ptr2]] Aligned 4{{$}}
+// CONST_PHI: OpPhi [[uint]]
+// CONST_PHI: OpStore {{.*}} Aligned|NonPrivatePointer 4{{$}}
 
 // CONST_LOOP_PHI_VMM: OpCapability VulkanMemoryModel
 // CONST_LOOP_PHI_VMM: OpMemoryModel Logical Vulkan
 // CONST_LOOP_PHI-DAG: [[uint:%[a-zA-Z0-9_]+]] = OpTypeInt 32 0
 // CONST_LOOP_PHI-DAG: [[ptr_priv:%[a-zA-Z0-9_]+]] = OpTypePointer Private [[uint]]
-// CONST_LOOP_PHI-DAG: [[null_priv:%[a-zA-Z0-9_]+]] = OpConstantNull [[ptr_priv]]
-// CONST_LOOP_PHI: [[loop_phi:%[a-zA-Z0-9_]+]] = OpPhi [[ptr_priv]] {{.*}} [[null_priv]]
-// CONST_LOOP_PHI: [[exit_phi:%[a-zA-Z0-9_]+]] = OpPhi [[ptr_priv]] [[loop_phi]] {{.*}} [[null_priv]]
-// CONST_LOOP_PHI: OpLoad [[uint]] [[exit_phi]] Aligned 4{{$}}
+// CONST_LOOP_PHI: [[priv_ptr:%[a-zA-Z0-9_]+]] = OpAccessChain [[ptr_priv]]
+// CONST_LOOP_PHI: OpLoad [[uint]] [[priv_ptr]] Aligned 4{{$}}
+// CONST_LOOP_PHI: OpPhi [[uint]]
 // CONST_LOOP_PHI_VMM: OpStore {{.*}} Aligned|NonPrivatePointer 4{{$}}
 
 #ifdef PSB_TEST
