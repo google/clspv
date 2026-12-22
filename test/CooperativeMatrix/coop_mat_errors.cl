@@ -5,12 +5,14 @@
 // RUN: not clspv %target %s -cl-std=CL2.0 -inline-entry-points -o %t.spv -vulkan-memory-model --spv-version=1.6 -DINIT_MISMATCH 2>&1 | FileCheck %s --check-prefix=INIT
 // RUN: not clspv %target %s -cl-std=CL2.0 -inline-entry-points -o %t.spv -vulkan-memory-model --spv-version=1.6 -DINIT_MATRIX_MISMATCH 2>&1 | FileCheck %s --check-prefix=INIT
 // RUN: not clspv %target %s -cl-std=CL2.0 -inline-entry-points -o %t.spv -vulkan-memory-model --spv-version=1.6 -DMULADD_MASK 2>&1 | FileCheck %s --check-prefix=MASK
+// RUN: not clspv %target %s -cl-std=CL2.0 -inline-entry-points -o %t.spv -vulkan-memory-model --spv-version=1.6 -DMULADD_MASK_BITS 2>&1 | FileCheck %s --check-prefix=BITS
 
 #pragma OPENCL EXTENSION cl_khr_cooperative_matrix : enable
 
 // PTR: error: coop_mat_load/store requires a pointer in the global or local address space
 // INIT: error: coop_mat_init requires a {{scalar matching the matrix component type|source matrix of the same type as the destination}}
 // MASK: error: coop_mat_mulAdd operands must be a constant coop_matrix_operands_t value
+// BITS: error: coop_mat_mulAdd operands contain unknown bits
 
 typedef float __attribute__((coop_mat(memory_scope_sub_group, 16, 16,
                                       CLK_COOPERATIVE_MATRIX_ACCUMULATOR))) mat_acc_t;
@@ -43,6 +45,12 @@ kernel void errors(global float *out_buf, global float *in_buf, int seed_val) {
   b = coop_mat_load(in_buf, b, CLK_COOPERATIVE_MATRIX_LAYOUT_ROW_MAJOR, 16);
   uint mask_val = (uint)seed_val;
   res = coop_mat_mulAdd(a, b, res, mask_val);
+#elif defined(MULADD_MASK_BITS)
+  mat_a_t a;
+  mat_b_t b;
+  a = coop_mat_load(in_buf, a, CLK_COOPERATIVE_MATRIX_LAYOUT_ROW_MAJOR, 16);
+  b = coop_mat_load(in_buf, b, CLK_COOPERATIVE_MATRIX_LAYOUT_ROW_MAJOR, 16);
+  res = coop_mat_mulAdd(a, b, res, (coop_matrix_operands_t)0x20);
 #endif
 
   coop_mat_store(out_buf, res, CLK_COOPERATIVE_MATRIX_LAYOUT_ROW_MAJOR, 16);

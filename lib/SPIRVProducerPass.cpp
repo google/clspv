@@ -9297,13 +9297,15 @@ void SPIRVProducerPassImpl::AppendCoopMatMemoryOperand(SPIRVOperandVec &Ops,
 
   if (sc == spv::StorageClassPhysicalStorageBuffer) {
     // VUID-StandaloneSpirv-PhysicalStorageBuffer64-06314: Aligned must cover
-    // the largest scalar in the pointee, which can be wider than the
-    // component type.
+    // the pointee's largest scalar (not its full size, which may not be a
+    // power of two).
     Type *Pointee = InferType(Ptr, module->getContext(), &InferredTypeCache);
     while (isa_and_nonnull<ArrayType>(Pointee))
       Pointee = cast<ArrayType>(Pointee)->getElementType();
-    if (Pointee && Pointee->isSized())
-      align = std::max<uint64_t>(align, DL.getTypeStoreSize(Pointee));
+    if (Pointee && Pointee->isSingleValueType()) {
+      align = std::max<uint64_t>(
+          align, DL.getABITypeAlign(Pointee->getScalarType()).value());
+    }
   }
 
   align = std::max<uint64_t>(align, Ptr->getPointerAlignment(DL).value());
@@ -9316,19 +9318,26 @@ void SPIRVProducerPassImpl::AppendCoopMatMemoryOperand(SPIRVOperandVec &Ops,
 SPIRVID SPIRVProducerPassImpl::GetCoopMatStrideOperand(Value *Ptr,
                                                        Value *Stride,
                                                        Type *Component) {
-  // Stride is in bytes for untyped pointers; the frontend passes elements.
+  // Stride is in bytes for untyped pointers; the frontend passes elements of
+  // the pointer's type, which can differ from the matrix component type
+  // (e.g. a float4* loading a float matrix).
   if (!Option::UntypedPointerAddressSpace(GetPointerAddressSpace(Ptr)))
     return getSPIRVValue(Stride);
 
   const DataLayout &DL = module->getDataLayout();
-  uint64_t ComponentSize = DL.getTypeStoreSize(Component);
+  Type *Pointee = InferType(Ptr, module->getContext(), &InferredTypeCache);
+  while (isa_and_nonnull<ArrayType>(Pointee))
+    Pointee = cast<ArrayType>(Pointee)->getElementType();
+  uint64_t ElementSize = DL.getTypeAllocSize(Component);
+  if (Pointee && Pointee->isSingleValueType())
+    ElementSize = DL.getTypeAllocSize(Pointee);
 
   if (auto *ConstStride = dyn_cast<ConstantInt>(Stride)) {
-    APInt Scaled = ConstStride->getValue() * ComponentSize;
+    APInt Scaled = ConstStride->getValue() * ElementSize;
     return getSPIRVValue(ConstantInt::get(ConstStride->getType(), Scaled));
   }
 
-  Constant *Size = ConstantInt::get(Stride->getType(), ComponentSize);
+  Constant *Size = ConstantInt::get(Stride->getType(), ElementSize);
   SPIRVOperandVec Ops;
   Ops << getSPIRVType(Stride->getType()) << Stride << Size;
   return addSPIRVInst(spv::OpIMul, Ops);
@@ -9389,6 +9398,11 @@ SPIRVID SPIRVProducerPassImpl::GenerateCoopMatMulAdd(CallInst *Call) {
       return SPIRVID();
     }
     operands = static_cast<uint32_t>(Mask->getZExtValue());
+    // SPIR-V defines five operand bits so far.
+    if (operands > 0x1f) {
+      ReportCoopMatError("coop_mat_mulAdd operands contain unknown bits");
+      return SPIRVID();
+    }
   }
 
   SPIRVOperandVec Ops;
@@ -9493,9 +9507,9 @@ SPIRVID SPIRVProducerPassImpl::GenerateCoopMatInit(CallInst *Call) {
   }
   Value *Arg = Call->getArgOperand(0);
 
-  // Clang accepts any matrix or scalar here, but SPIR-V composites require
-  // an exact component match and there is no matrix conversion, so only
-  // same-type matrices and matching scalars can be lowered.
+  // Clang accepts any matrix or scalar here. SPIR-V composites need an exact
+  // component match; a cross-type matrix would need a matrix conversion
+  // (OpFConvert etc.), which is not supported yet, so reject it for now.
   if (IsCooperativeMatrixType(Arg->getType())) {
     if (Arg->getType() != Call->getType()) {
       ReportCoopMatError("coop_mat_init requires a source matrix of the "
