@@ -896,15 +896,28 @@ bool RemoveCstExprFromFunction(Function *F) {
       I->setOperand(OperandId, VecNew);
     } else if (auto CstExpr =
                    dyn_cast<ConstantExpr>(I->getOperand(OperandId))) {
+      Value *Replacement = nullptr;
       if (CstExpr->getOpcode() == Instruction::AddrSpaceCast &&
           isa<ConstantPointerNull>(CstExpr->getOperand(0))) {
-        I->setOperand(OperandId, ConstantPointerNull::get(
-                                     cast<PointerType>(CstExpr->getType())));
+        Replacement =
+            ConstantPointerNull::get(cast<PointerType>(CstExpr->getType()));
       } else {
         auto Operand = CstExpr->getAsInstruction();
         Operand->insertBefore(InsertBefore);
         CheckInstruction(Operand);
-        I->setOperand(OperandId, Operand);
+        Replacement = Operand;
+      }
+      if (auto *Phi = dyn_cast<PHINode>(I)) {
+        unsigned IncIdx = Phi->getIncomingValueNumForOperand(OperandId);
+        BasicBlock *BB = Phi->getIncomingBlock(IncIdx);
+        for (unsigned i = 0; i < Phi->getNumIncomingValues(); ++i) {
+          if (Phi->getIncomingBlock(i) == BB &&
+              Phi->getIncomingValue(i) == CstExpr) {
+            Phi->setIncomingValue(i, Replacement);
+          }
+        }
+      } else {
+        I->setOperand(OperandId, Replacement);
       }
     }
   }
