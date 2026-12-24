@@ -486,7 +486,7 @@ bool clspv::SimplifyPointerBitcastPass::runOnGEPFromGEP(Module &M) const {
             Idxs.push_back(GEP->getOperand(1));
           } else {
             Idxs.push_back(
-                Builder.CreateAdd(GEPIdxOp, *(OtherGEP->op_end() - 1)));
+                CreateAdd(Builder, GEPIdxOp, *(OtherGEP->op_end() - 1)));
           }
         } else {
           int64_t cstVal;
@@ -905,9 +905,9 @@ bool clspv::SimplifyPointerBitcastPass::runOnImplicitCasts(Module &M) const {
           DynVal = srcDynVal;
         }
       }
-      Idxs = GetIdxsForTyFromOffset(
-          DL, Builder, src_ty, inst_gep->getResultElementType(), CstVal, DynVal,
-          SmallerBitWidths, src_gep->getPointerOperand());
+      Idxs = GetIdxsForTyFromOffset(DL, Builder, src_ty,
+                                    inst_gep->getResultElementType(), CstVal,
+                                    DynVal, SmallerBitWidths, src);
     }
     auto new_gep = GetElementPtrInst::Create(src_ty, src, Idxs, "",
                                              inst_gep->getIterator());
