@@ -16,6 +16,7 @@
 
 // CHECK-DAG: [[float:%[^ ]+]] = OpTypeFloat 32
 // CHECK-DAG: [[facc:%[^ ]+]] = OpTypeCooperativeMatrixKHR [[float]] {{%[^ ]+}} {{%[^ ]+}} {{%[^ ]+}} {{%[^ ]+}}
+// CHECK-DAG: [[psb:%[^ ]+]] = OpTypePointer PhysicalStorageBuffer [[float]]
 
 typedef float __attribute__((coop_mat(memory_scope_sub_group, 16, 16,
                                       CLK_COOPERATIVE_MATRIX_ACCUMULATOR))) mat_acc_t;
@@ -26,5 +27,7 @@ kernel void psb_load_store(global float *src, global float *dst) {
   coop_mat_store(dst, m, CLK_COOPERATIVE_MATRIX_LAYOUT_ROW_MAJOR, 16);
 }
 
-// CHECK: OpCooperativeMatrixLoadKHR [[facc]] {{.*}} %uint_16 {{Aligned[|]NonPrivatePointer}} 4
-// CHECK: OpCooperativeMatrixStoreKHR {{.*}} %uint_16 {{Aligned[|]NonPrivatePointer}} 4
+// CHECK: [[src:%[0-9]+]] = OpConvertUToPtr [[psb]] {{%[0-9]+}}
+// CHECK: [[dst:%[0-9]+]] = OpConvertUToPtr [[psb]] {{%[0-9]+}}
+// CHECK: OpCooperativeMatrixLoadKHR [[facc]] [[src]] %uint_0 %uint_16 {{Aligned[|]NonPrivatePointer}} 4
+// CHECK: OpCooperativeMatrixStoreKHR [[dst]] {{%[0-9]+}} %uint_0 %uint_16 {{Aligned[|]NonPrivatePointer}} 4
