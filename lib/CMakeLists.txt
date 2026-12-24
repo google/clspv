@@ -44,6 +44,7 @@ add_library(clspv_passes OBJECT
   ${CMAKE_CURRENT_SOURCE_DIR}/ComputeStructuredOrder.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/ConstantEmitter.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/Constants.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/CrossLaneLoadRaceFreedomAnalysis.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/DeclarePushConstantsPass.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/DefineOpenCLWorkItemBuiltinsPass.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/DescriptorCounter.cpp
@@ -67,6 +68,7 @@ add_library(clspv_passes OBJECT
   ${CMAKE_CURRENT_SOURCE_DIR}/SetImageMetadataPass.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/ThreeElementVectorLoweringPass.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/LowerAddrSpaceCastPass.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/LowerIntelSubgroupMatrixPass.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/LowerPrivatePointerPHIPass.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/MultiVersionUBOFunctionsPass.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/NativeMathPass.cpp
@@ -97,6 +99,7 @@ add_library(clspv_passes OBJECT
   ${CMAKE_CURRENT_SOURCE_DIR}/SplatSelectCondition.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/StripFreezePass.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/StructurizeGEPPass.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/SubgroupUniformityAnalysis.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/Types.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/UBOTypeTransformPass.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/UndoBoolPass.cpp
