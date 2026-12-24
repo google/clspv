@@ -184,24 +184,12 @@ Type *clspv::InferCallArgType(CallInst *call, unsigned operand,
       }
       break;
     }
-    case clspv::Builtins::kCoopMatLoad: {
-      // coop_mat_load(ptr, matrix, layout, stride) -> matrix
-      if (auto *ElemTy = GetCoopMatrixElementType(call->getType())) {
-        return ElemTy;
-      }
+    case clspv::Builtins::kCoopMatLoad:
+    case clspv::Builtins::kCoopMatStore:
+      // The buffer pointer accepts any scalar or vector pointee, so its
+      // type must come from the pointer itself (GEP, allocation, kernel
+      // arg metadata), not the matrix component type.
       return nullptr;
-    }
-    case clspv::Builtins::kCoopMatStore: {
-      // coop_mat_store(ptr, matrix, layout, stride) -> void
-      if (call->arg_size() > 1) {
-        if (auto *ElemTy =
-                GetCoopMatrixElementType(call->getArgOperand(1)->getType())) {
-          return ElemTy;
-        }
-        return nullptr;
-      }
-      break;
-    }
     case clspv::Builtins::kBuiltinNone:
       if (!callee->isDeclaration() && operand < callee->arg_size()) {
         // See if the type can be inferred from the use in the called
@@ -780,6 +768,21 @@ Type *clspv::InferType(Value *v, LLVMContext &context,
           return CacheType(IntegerType::get(context, 32));
         }
       }
+    }
+  }
+
+  // Last resort for cooperative matrix buffer pointers (e.g. PSB inttoptr):
+  // assume the matrix component type. Real buffer types from GEPs,
+  // allocations and kernel arg metadata have already been tried above.
+  if (auto *call = dyn_cast<CallInst>(v)) {
+    auto &info = clspv::Builtins::Lookup(call->getCalledFunction());
+    if (info.getType() == clspv::Builtins::kCoopMatLoad) {
+      return CacheType(GetCoopMatrixElementType(call->getType()));
+    }
+    if (info.getType() == clspv::Builtins::kCoopMatStore &&
+        call->arg_size() > 1) {
+      return CacheType(
+          GetCoopMatrixElementType(call->getArgOperand(1)->getType()));
     }
   }
 

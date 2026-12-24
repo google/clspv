@@ -251,8 +251,38 @@ llvm::Value *clspv::LowerAddrSpaceCastPass::visitCallInst(llvm::CallInst &I) {
     return Name;
   };
 
-  std::string Name = fixNameSuffix(clspv::Builtins::GetMangledFunctionName(
-      Info.getName().c_str(), FunctionTy));
+  std::string Name;
+  if (BUILTIN_IN_GROUP(Info.getType(), CooperativeMatrix)) {
+    // Cooperative matrix builtins carry a TargetExtType parameter and are
+    // not Itanium mangled; remangling would assert. Keep the frontend name
+    // and only update its address space token to match the lowered pointer.
+    Name = std::string(F->getName());
+    if (!EquivalentTypes.empty() && EquivalentTypes[0]->isPointerTy()) {
+      const char *ASName = nullptr;
+      switch (EquivalentTypes[0]->getPointerAddressSpace()) {
+      case clspv::AddressSpace::Global:
+        ASName = "_global";
+        break;
+      case clspv::AddressSpace::Local:
+        ASName = "_local";
+        break;
+      case clspv::AddressSpace::Private:
+        ASName = "_private";
+        break;
+      default:
+        break;
+      }
+      if (ASName) {
+        auto Pos = Name.find("_generic");
+        if (Pos != std::string::npos) {
+          Name.replace(Pos, strlen("_generic"), ASName);
+        }
+      }
+    }
+  } else {
+    Name = fixNameSuffix(clspv::Builtins::GetMangledFunctionName(
+        Info.getName().c_str(), FunctionTy));
+  }
 
   Module *M = I.getModule();
   auto getEquivalentFunction = [&Name, &M, &FunctionTy, this, &F]() {

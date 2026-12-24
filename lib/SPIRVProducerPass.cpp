@@ -493,6 +493,9 @@ struct SPIRVProducerPassImpl {
   void AppendCoopMatMemoryOperand(SPIRVOperandVec &Ops, Value *Ptr,
                                   Type *CoopTy);
   SPIRVID getCooperativeMatrixType(llvm::TargetExtType *Ty);
+  // Peels arrays and leading struct fields down to the buffer element type,
+  // returning the number of layers removed (for the zero-index decay).
+  static Type *PeelToCoopMatBufferElement(Type *Ty, unsigned &Layers);
   SPIRVID GenerateInstructionFromCall(CallInst *Call);
   SPIRVID GenerateShuffle2FromCall(Type *Ty, Value *SrcA, Value *SrcB,
                                    Value *Mask);
@@ -9176,6 +9179,15 @@ SPIRVProducerPassImpl::getCooperativeMatrixType(TargetExtType *CoopMatTy) {
   }
 
   Type *ElemTy = CoopMatTy->getTypeParameter(0);
+
+  // With -int8=0 getSPIRVType(i8) silently widens to 32 bits, so reject
+  // 8-bit component matrices instead of changing their meaning.
+  if (ElemTy->isIntegerTy(8) && !clspv::Option::Int8Support()) {
+    ReportCoopMatError("cooperative matrices of 8-bit integers require "
+                       "-int8 support (-int8=1)");
+    return SPIRVID();
+  }
+
   uint32_t Scope = CoopMatTy->getIntParameter(0);
   uint32_t Rows = CoopMatTy->getIntParameter(1);
   uint32_t Cols = CoopMatTy->getIntParameter(2);
@@ -9242,6 +9254,27 @@ SPIRVProducerPassImpl::GenerateCooperativeMatrixInstruction(
   return SPIRVID();
 }
 
+// A GEP to the first array element or struct field folds to a pointer with
+// an aggregate pointee; the SPIR-V pointer must name the scalar/vector
+// buffer element, reached with one zero index per layer peeled.
+Type *SPIRVProducerPassImpl::PeelToCoopMatBufferElement(Type *Ty,
+                                                        unsigned &Layers) {
+  Layers = 0;
+  while (Ty) {
+    if (auto *ArrTy = dyn_cast<ArrayType>(Ty)) {
+      Ty = ArrTy->getElementType();
+    } else if (auto *StructTy = dyn_cast<StructType>(Ty)) {
+      if (StructTy->isOpaque() || StructTy->getNumElements() == 0)
+        break;
+      Ty = StructTy->getElementType(0);
+    } else {
+      break;
+    }
+    ++Layers;
+  }
+  return Ty;
+}
+
 SPIRVID SPIRVProducerPassImpl::GetCoopMatPointerOperand(Value *Ptr) {
   const unsigned ASpace = GetPointerAddressSpace(Ptr);
   const spv::StorageClass sc = GetStorageClass(ASpace);
@@ -9266,16 +9299,10 @@ SPIRVID SPIRVProducerPassImpl::GetCoopMatPointerOperand(Value *Ptr) {
     return PtrID;
 
   Type *Pointee = InferType(Ptr, module->getContext(), &InferredTypeCache);
-  if (!isa_and_nonnull<ArrayType>(Pointee))
-    return PtrID;
-
-  // One zero index per array layer.
-  Type *ElemTy = Pointee;
   unsigned Layers = 0;
-  while (auto *ArrTy = dyn_cast<ArrayType>(ElemTy)) {
-    ElemTy = ArrTy->getElementType();
-    ++Layers;
-  }
+  Type *ElemTy = PeelToCoopMatBufferElement(Pointee, Layers);
+  if (!ElemTy || !ElemTy->isSingleValueType() || Layers == 0)
+    return PtrID;
 
   SPIRVOperandVec Ops;
   Ops << getSPIRVPointerType(Ptr->getType(), ElemTy) << PtrID;
@@ -9300,11 +9327,11 @@ void SPIRVProducerPassImpl::AppendCoopMatMemoryOperand(SPIRVOperandVec &Ops,
     // the pointee's largest scalar (not its full size, which may not be a
     // power of two).
     Type *Pointee = InferType(Ptr, module->getContext(), &InferredTypeCache);
-    while (isa_and_nonnull<ArrayType>(Pointee))
-      Pointee = cast<ArrayType>(Pointee)->getElementType();
-    if (Pointee && Pointee->isSingleValueType()) {
+    unsigned Layers = 0;
+    Type *ElemTy = PeelToCoopMatBufferElement(Pointee, Layers);
+    if (ElemTy && ElemTy->isSingleValueType()) {
       align = std::max<uint64_t>(
-          align, DL.getABITypeAlign(Pointee->getScalarType()).value());
+          align, DL.getABITypeAlign(ElemTy->getScalarType()).value());
     }
   }
 
@@ -9326,11 +9353,11 @@ SPIRVID SPIRVProducerPassImpl::GetCoopMatStrideOperand(Value *Ptr,
 
   const DataLayout &DL = module->getDataLayout();
   Type *Pointee = InferType(Ptr, module->getContext(), &InferredTypeCache);
-  while (isa_and_nonnull<ArrayType>(Pointee))
-    Pointee = cast<ArrayType>(Pointee)->getElementType();
+  unsigned Layers = 0;
+  Type *ElemTy = PeelToCoopMatBufferElement(Pointee, Layers);
   uint64_t ElementSize = DL.getTypeAllocSize(Component);
-  if (Pointee && Pointee->isSingleValueType())
-    ElementSize = DL.getTypeAllocSize(Pointee);
+  if (ElemTy && ElemTy->isSingleValueType())
+    ElementSize = DL.getTypeAllocSize(ElemTy);
 
   if (auto *ConstStride = dyn_cast<ConstantInt>(Stride)) {
     APInt Scaled = ConstStride->getValue() * ElementSize;
@@ -9401,6 +9428,29 @@ SPIRVID SPIRVProducerPassImpl::GenerateCoopMatMulAdd(CallInst *Call) {
     // SPIR-V defines five operand bits so far.
     if (operands > 0x1f) {
       ReportCoopMatError("coop_mat_mulAdd operands contain unknown bits");
+      return SPIRVID();
+    }
+  }
+
+  // SPV_KHR_cooperative_matrix 2.16.1: the signed-components operands are
+  // only valid when the corresponding matrix has an integer component type.
+  struct SignedBit {
+    uint32_t Bit;
+    Value *Mat;
+    const char *Name;
+  };
+  SignedBit Checks[] = {{0x1, MatA, "A"},
+                        {0x2, MatB, "B"},
+                        {0x4, MatC, "C"},
+                        {0x8, Call, "Result"}};
+  for (const auto &Check : Checks) {
+    if (!(operands & Check.Bit))
+      continue;
+    Type *ElemTy =
+        cast<TargetExtType>(Check.Mat->getType())->getTypeParameter(0);
+    if (!ElemTy->isIntegerTy()) {
+      ReportCoopMatError(Twine("coop_mat_mulAdd Matrix") + Check.Name +
+                         "SignedComponents requires an integer matrix");
       return SPIRVID();
     }
   }
