@@ -1169,6 +1169,33 @@ static std::unordered_map<const char *, Builtins::BuiltinType, cstr_hash,
         {"arm_dot_acc", Builtins::kArmDotAcc},
         {"arm_dot_acc_sat", Builtins::kIDotAccSat},
 
+        // cl_khr_cooperative_matrix: SPIR-V intrinsic names emitted by Clang.
+        // The frontend appends a typed suffix (e.g.
+        // ..._global_f16_sc3_16x16_u0) which LookupBuiltinType() in
+        // Builtins.cpp truncates to recover the base name.
+        {"__spirv_CooperativeMatrixLoadKHR", Builtins::kCoopMatLoad},
+        {"__spirv_CooperativeMatrixStoreKHR", Builtins::kCoopMatStore},
+        {"__spirv_CooperativeMatrixMulAddKHR", Builtins::kCoopMatMulAdd},
+        {"__spirv_CompositeConstruct", Builtins::kCoopMatInit},
+        // Element-wise operations. The frontend emits a distinct __spirv_*
+        // name per element type and signedness (e.g. __spirv_FDiv for
+        // floating point, __spirv_SDiv for signed and __spirv_UDiv for
+        // unsigned integers), so the SPIR-V opcode is selected by the
+        // intrinsic name.
+        {"__spirv_FAdd", Builtins::kCoopMatBinaryAdd},
+        {"__spirv_FSub", Builtins::kCoopMatBinarySub},
+        {"__spirv_FMul", Builtins::kCoopMatBinaryMul},
+        {"__spirv_FDiv", Builtins::kCoopMatBinaryDiv},
+        {"__spirv_IAdd", Builtins::kCoopMatBinaryIAdd},
+        {"__spirv_ISub", Builtins::kCoopMatBinaryISub},
+        {"__spirv_IMul", Builtins::kCoopMatBinaryIMul},
+        {"__spirv_SDiv", Builtins::kCoopMatBinarySDiv},
+        {"__spirv_UDiv", Builtins::kCoopMatBinaryUDiv},
+        {"__spirv_CooperativeMatrixScalarMulKHR", Builtins::kCoopMatScalarMul},
+        {"__spirv_FNegate", Builtins::kCoopMatUnaryFNeg},
+        {"__spirv_SNegate", Builtins::kCoopMatUnarySNeg},
+        {"__spirv_CooperativeMatrixLengthKHR", Builtins::kCoopMatLength},
+
         // Internal
         {"clspv.fract", Builtins::kClspvFract},
         {"spirv.atomic_xor", Builtins::kSpirvAtomicXor},

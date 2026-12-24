@@ -184,6 +184,12 @@ Type *clspv::InferCallArgType(CallInst *call, unsigned operand,
       }
       break;
     }
+    case clspv::Builtins::kCoopMatLoad:
+    case clspv::Builtins::kCoopMatStore:
+      // The buffer pointer accepts any scalar or vector pointee, so its
+      // type must come from the pointer itself (GEP, allocation, kernel
+      // arg metadata), not the matrix component type.
+      return nullptr;
     case clspv::Builtins::kBuiltinNone:
       if (!callee->isDeclaration() && operand < callee->arg_size()) {
         // See if the type can be inferred from the use in the called
@@ -765,6 +771,27 @@ Type *clspv::InferType(Value *v, LLVMContext &context,
     }
   }
 
+  // Last resort for cooperative matrix buffer pointers (e.g. PSB inttoptr):
+  // assume the matrix component type. Real buffer types from GEPs,
+  // allocations and kernel arg metadata have already been tried above.
+  for (Use &use : v->uses()) {
+    auto *call = dyn_cast<CallInst>(use.getUser());
+    if (!call || call->arg_size() == 0 || call->getArgOperand(0) != v) {
+      continue;
+    }
+    auto &info = clspv::Builtins::Lookup(call->getCalledFunction());
+    Type *ElemTy = nullptr;
+    if (info.getType() == clspv::Builtins::kCoopMatLoad) {
+      ElemTy = GetCoopMatrixElementType(call->getType());
+    } else if (info.getType() == clspv::Builtins::kCoopMatStore &&
+               call->arg_size() > 1) {
+      ElemTy = GetCoopMatrixElementType(call->getArgOperand(1)->getType());
+    }
+    if (ElemTy) {
+      return CacheType(ElemTy);
+    }
+  }
+
   if (TyHint) {
     return CacheType(TyHint);
   }
@@ -924,6 +951,26 @@ bool clspv::IsWriteOnlyImageType(llvm::Type *type) {
   }
 
   return false;
+}
+
+bool clspv::IsCooperativeMatrixType(llvm::Type *type) {
+  // Check for spirv.CooperativeMatrixKHR TargetExtType.
+  if (auto *ext_ty = dyn_cast<TargetExtType>(type)) {
+    if (ext_ty->getName() == "spirv.CooperativeMatrixKHR")
+      return true;
+  }
+  return false;
+}
+
+llvm::Type *clspv::GetCoopMatrixElementType(llvm::Type *type) {
+  // Return the first type parameter (element type) of a cooperative matrix.
+  if (IsCooperativeMatrixType(type)) {
+    auto *targetExtTy = llvm::cast<llvm::TargetExtType>(type);
+    if (targetExtTy->getNumTypeParameters() > 0) {
+      return targetExtTy->getTypeParameter(0);
+    }
+  }
+  return nullptr;
 }
 
 Constant *clspv::GetPlaceholderValue(Type *type) {
