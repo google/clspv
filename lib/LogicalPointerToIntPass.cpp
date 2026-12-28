@@ -15,6 +15,7 @@
 #include "llvm/Analysis/ScalarEvolution.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/Instructions.h"
+#include "llvm/IR/NoFolder.h"
 #include "llvm/Transforms/Utils/Cloning.h"
 
 #include "clspv/AddressSpace.h"
@@ -181,15 +182,11 @@ clspv::LogicalPointerToIntPass::run(Module &M, ModuleAnalysisManager &MAM) {
     IntegerType *SizeT = clspv::PointersAre64Bit(M)
                              ? IntegerType::get(M.getContext(), 64)
                              : IntegerType::get(M.getContext(), 32);
-    IRBuilder<> B(ICmp);
-    auto LHS = B.CreatePtrToInt(ICmp->getOperand(0), SizeT);
-    if (auto *Cast = dyn_cast<CastInst>(LHS)) {
-      InstrsToProcess.push_back(Cast);
-    }
-    auto RHS = B.CreatePtrToInt(ICmp->getOperand(1), SizeT);
-    if (auto *Cast = dyn_cast<CastInst>(RHS)) {
-      InstrsToProcess.push_back(Cast);
-    }
+    IRBuilder<NoFolder> B(ICmp);
+    auto *LHS = B.CreatePtrToInt(ICmp->getOperand(0), SizeT);
+    auto *RHS = B.CreatePtrToInt(ICmp->getOperand(1), SizeT);
+    InstrsToProcess.push_back(cast<Instruction>(LHS));
+    InstrsToProcess.push_back(cast<Instruction>(RHS));
     ICmp->replaceAllUsesWith(B.CreateICmp(ICmp->getPredicate(), LHS, RHS));
   }
 
@@ -204,6 +201,9 @@ clspv::LogicalPointerToIntPass::run(Module &M, ModuleAnalysisManager &MAM) {
       if (isa<ConstantPointerNull>(ASC->getPointerOperand())) {
         return ConstantInt::get(IntTy, 0);
       }
+    }
+    if (isa<PoisonValue>(PtrOp)) {
+      return PoisonValue::get(IntTy);
     }
     if (isa<UndefValue>(PtrOp)) {
       return UndefValue::get(IntTy);
