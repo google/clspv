@@ -591,22 +591,24 @@ Type *clspv::InferType(Value *v, LLVMContext &context,
   // Special resource-related functions. The last parameter of each function
   // has a placeholder value of the inferred type.
   if (auto *call = dyn_cast<CallInst>(v)) {
-    auto &info = clspv::Builtins::Lookup(call->getCalledFunction());
-    switch (info.getType()) {
-    case clspv::Builtins::kClspvSamplerVarLiteral:
-      return CacheType(
-          call->getArgOperand(clspv::ClspvOperand::kSamplerDataType)
-              ->getType());
-    case clspv::Builtins::kClspvResource:
-      return CacheType(
-          call->getArgOperand(clspv::ClspvOperand::kResourceDataType)
-              ->getType());
-    case clspv::Builtins::kClspvLocal:
-      return CacheType(
-          call->getArgOperand(clspv::ClspvOperand::kWorkgroupDataType)
-              ->getType());
-    default:
-      break;
+    if (auto *callee = call->getCalledFunction()) {
+      auto &info = clspv::Builtins::Lookup(callee);
+      switch (info.getType()) {
+      case clspv::Builtins::kClspvSamplerVarLiteral:
+        return CacheType(
+            call->getArgOperand(clspv::ClspvOperand::kSamplerDataType)
+                ->getType());
+      case clspv::Builtins::kClspvResource:
+        return CacheType(
+            call->getArgOperand(clspv::ClspvOperand::kResourceDataType)
+                ->getType());
+      case clspv::Builtins::kClspvLocal:
+        return CacheType(
+            call->getArgOperand(clspv::ClspvOperand::kWorkgroupDataType)
+                ->getType());
+      default:
+        break;
+      }
     }
   }
 
