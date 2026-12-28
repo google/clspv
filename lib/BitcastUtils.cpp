@@ -939,8 +939,8 @@ unsigned PointerOperandNum(Instruction *inst, Value *source) {
       if (atomic) {
         return 1;
       }
-    } else if (call->getCalledFunction()->getName().starts_with(
-                   "llvm.memcpy")) {
+    } else if (auto *callee = call->getCalledFunction();
+               callee && callee->getName().starts_with("llvm.memcpy")) {
       if (call->getArgOperand(0) == source) {
         return 0;
       } else if (call->getArgOperand(1) == source) {
@@ -1115,8 +1115,8 @@ bool IsImplicitCasts(Module &M, DenseMap<Value *, Type *> &type_cache,
       }
       source_ty = clspv::InferType(source, M.getContext(), &type_cache);
       dest_ty = atomic_ty;
-    } else if (call->getCalledFunction()->getName().starts_with(
-                   "llvm.memcpy")) {
+    } else if (auto *callee = call->getCalledFunction();
+               callee && callee->getName().starts_with("llvm.memcpy")) {
       // To help lower memcpy, try to rework memcpy inputs to have the same type
       // with the samer of them. It avoids upgrading a type which can lead to
       // complicated issues.
@@ -1424,10 +1424,11 @@ int64_t GoThroughTypeAtOffset(const DataLayout &DataLayout,
 
 bool IsClspvResourceOrLocal(Value *val) {
   if (auto call = dyn_cast<CallInst>(val)) {
-    auto builtin_type =
-        clspv::Builtins::Lookup(call->getCalledFunction()).getType();
-    return builtin_type == clspv::Builtins::kClspvResource ||
-           builtin_type == clspv::Builtins::kClspvLocal;
+    if (auto *callee = call->getCalledFunction()) {
+      auto builtin_type = clspv::Builtins::Lookup(callee).getType();
+      return builtin_type == clspv::Builtins::kClspvResource ||
+             builtin_type == clspv::Builtins::kClspvLocal;
+    }
   }
   return false;
 }
@@ -1486,15 +1487,16 @@ static Type *GetSingleObjectType(Value *Src) {
     return AI->isArrayAllocation() ? nullptr : AI->getAllocatedType();
   }
   if (auto *Call = dyn_cast<CallInst>(Src)) {
-    auto BuiltinType =
-        clspv::Builtins::Lookup(Call->getCalledFunction()).getType();
-    if (BuiltinType == clspv::Builtins::kClspvResource) {
-      return Call->getArgOperand(clspv::ClspvOperand::kResourceDataType)
-          ->getType();
-    }
-    if (BuiltinType == clspv::Builtins::kClspvLocal) {
-      return Call->getArgOperand(clspv::ClspvOperand::kWorkgroupDataType)
-          ->getType();
+    if (auto *Callee = Call->getCalledFunction()) {
+      auto BuiltinType = clspv::Builtins::Lookup(Callee).getType();
+      if (BuiltinType == clspv::Builtins::kClspvResource) {
+        return Call->getArgOperand(clspv::ClspvOperand::kResourceDataType)
+            ->getType();
+      }
+      if (BuiltinType == clspv::Builtins::kClspvLocal) {
+        return Call->getArgOperand(clspv::ClspvOperand::kWorkgroupDataType)
+            ->getType();
+      }
     }
   }
   return nullptr;
