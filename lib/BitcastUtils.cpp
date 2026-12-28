@@ -1247,9 +1247,9 @@ Value *CreateAdd(IRBuilder<> &Builder, Value *LHS, Value *RHS) {
   auto RHSTy = RHS->getType();
   if (LHSTy != RHSTy && LHSTy->isIntegerTy() && RHSTy->isIntegerTy()) {
     if (SizeInBits(Builder, RHSTy) > SizeInBits(Builder, LHSTy)) {
-      LHS = Builder.CreateZExtOrTrunc(LHS, RHSTy);
+      LHS = Builder.CreateSExtOrTrunc(LHS, RHSTy);
     } else {
-      RHS = Builder.CreateZExtOrTrunc(RHS, LHSTy);
+      RHS = Builder.CreateSExtOrTrunc(RHS, LHSTy);
     }
   }
   return Builder.CreateAdd(LHS, RHS);
