@@ -14,6 +14,7 @@
 
 #include "BitcastUtils.h"
 #include "Builtins.h"
+#include "Constants.h"
 #include "NormalizeGlobalVariable.h"
 #include "Types.h"
 #include "clspv/AddressSpace.h"
@@ -1475,6 +1476,30 @@ bool IsDynOffsetExactForTy(const DataLayout &DataLayout, Type *SrcTy,
   return Known.countMinTrailingZeros() >= Log2_32(Ratio);
 }
 
+// Returns the type of the single allocated or resource object that 'Src' points
+// to, or nullptr if 'Src' does not directly name such an object.
+static Type *GetSingleObjectType(Value *Src) {
+  if (auto *GV = dyn_cast<GlobalVariable>(Src)) {
+    return GV->getValueType();
+  }
+  if (auto *AI = dyn_cast<AllocaInst>(Src)) {
+    return AI->isArrayAllocation() ? nullptr : AI->getAllocatedType();
+  }
+  if (auto *Call = dyn_cast<CallInst>(Src)) {
+    auto BuiltinType =
+        clspv::Builtins::Lookup(Call->getCalledFunction()).getType();
+    if (BuiltinType == clspv::Builtins::kClspvResource) {
+      return Call->getArgOperand(clspv::ClspvOperand::kResourceDataType)
+          ->getType();
+    }
+    if (BuiltinType == clspv::Builtins::kClspvLocal) {
+      return Call->getArgOperand(clspv::ClspvOperand::kWorkgroupDataType)
+          ->getType();
+    }
+  }
+  return nullptr;
+}
+
 SmallVector<Value *, 2>
 GetIdxsForTyFromOffset(const DataLayout &DataLayout, IRBuilder<> &Builder,
                        Type *SrcTy, Type *DstTy, int64_t CstVal, Value *DynVal,
@@ -1482,11 +1507,10 @@ GetIdxsForTyFromOffset(const DataLayout &DataLayout, IRBuilder<> &Builder,
   SmallVector<Value *, 2> Idxs;
 
   assert(Src->getType()->isPointerTy());
-  bool clspv_resource = IsClspvResourceOrLocal(Src);
 
   unsigned startIdx = 0;
-  if ((isa<GlobalVariable>(Src) || clspv_resource || isa<AllocaInst>(Src)) &&
-      SrcTy != DstTy &&
+  Type *ObjTy = GetSingleObjectType(Src);
+  if (ObjTy && ObjTy == SrcTy && SrcTy != DstTy &&
       (DstTy == nullptr ||
        SizeInBits(DataLayout, DstTy) <= SizeInBits(DataLayout, SrcTy))) {
     Idxs.push_back(ConstantInt::get(Builder.getInt32Ty(), 0));
