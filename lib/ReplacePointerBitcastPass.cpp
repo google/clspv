@@ -268,7 +268,7 @@ Value *ConvertIdxUnit(IRBuilder<> &Builder, Value *Idx, size_t FromBitWidth,
 }
 
 Value *ComputeLoad(IRBuilder<> &Builder, Value *OrgGEPIdx, bool IsGEPUser,
-                   Value *Src, Type *SrcTy, Type *DstTy,
+                   Value *Src, Type *SrcTy, Type *DstTy, bool IsVolatile,
                    SmallVector<Value *, 4> &NewAddrIdxs,
                    WeakInstructions &ToBeDeleted) {
   bool isPackedStructSrc = false;
@@ -304,7 +304,7 @@ Value *ComputeLoad(IRBuilder<> &Builder, Value *OrgGEPIdx, bool IsGEPUser,
     }
     auto *SrcAddr = clspv::CreateGEP(Builder, OrigSrcTy, Src, AddrIdxs);
     Type *LoadTy = GetElementPtrInst::getIndexedType(OrigSrcTy, AddrIdxs);
-    LoadInst *SrcVal = Builder.CreateLoad(LoadTy, SrcAddr);
+    LoadInst *SrcVal = Builder.CreateLoad(LoadTy, SrcAddr, IsVolatile);
     LDValues.push_back(SrcVal);
   }
 
@@ -971,14 +971,19 @@ clspv::ReplacePointerBitcastPass::run(Module &M, ModuleAnalysisManager &) {
         //   %ld = load i32, ptr %gep
         Value *LDIdx = ConvertIdxUnit(Builder, OrgGEPIdx, OrgGEPIdxBitWidth,
                                       SizeInBits(DL, LD->getType()));
-        Value *DstVal = ComputeLoad(Builder, LDIdx, IsGEPUser, Src, SrcTy,
-                                    LD->getType(), NewAddrIdxs, ToBeDeleted);
+        Value *DstVal =
+            ComputeLoad(Builder, LDIdx, IsGEPUser, Src, SrcTy, LD->getType(),
+                        LD->isVolatile(), NewAddrIdxs, ToBeDeleted);
         if (LDIdx != OrgGEPIdx && LDIdx != nullptr && isa<Instruction>(LDIdx)) {
           // Only removed if ComputeLoad did not use it.
           ToBeDeleted.push_back(LDIdx);
         }
         // Update LD's users with DstVal.
         LD->replaceAllUsesWith(DstVal);
+        // The replacement load(s) carry the volatile access; clear volatility
+        // on LD so CleanModule deletes it via isInstructionTriviallyDead
+        // without touching unreplaced volatile loads in ToBeDeleted.
+        LD->setVolatile(false);
       } else {
         U->print(errs());
         llvm_unreachable(
