@@ -774,6 +774,10 @@ Type *clspv::InferType(Value *v, LLVMContext &context,
   // Last resort for cooperative matrix buffer pointers (e.g. PSB inttoptr):
   // assume the matrix component type. Real buffer types from GEPs,
   // allocations and kernel arg metadata have already been tried above.
+  // Constants such as null have no use list to look at.
+  if (!v->hasUseList()) {
+    return CacheType(TyHint);
+  }
   for (Use &use : v->uses()) {
     auto *call = dyn_cast<CallInst>(use.getUser());
     if (!call || call->arg_size() == 0 || call->getArgOperand(0) != v) {

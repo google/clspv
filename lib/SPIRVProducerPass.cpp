@@ -9277,14 +9277,7 @@ Type *SPIRVProducerPassImpl::PeelToCoopMatBufferElement(Type *Ty,
 
 SPIRVID SPIRVProducerPassImpl::GetCoopMatPointerOperand(Value *Ptr) {
   const unsigned ASpace = GetPointerAddressSpace(Ptr);
-  const spv::StorageClass sc = GetStorageClass(ASpace);
-
-  switch (sc) {
-  case spv::StorageClassStorageBuffer:
-  case spv::StorageClassPhysicalStorageBuffer:
-  case spv::StorageClassWorkgroup:
-    break;
-  default:
+  if (ASpace != AddressSpace::Global && ASpace != AddressSpace::Local) {
     // Clang does not reject other address spaces yet.
     ReportCoopMatError("coop_mat_load/store requires a pointer in the "
                        "global or local address space");

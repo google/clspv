@@ -2,6 +2,10 @@
 // diagnostic instead of crashing or emitting invalid SPIR-V.
 
 // RUN: not clspv %target %s -cl-std=CL2.0 -inline-entry-points -o %t.spv -vulkan-memory-model --spv-version=1.6 -DPRIVATE_PTR 2>&1 | FileCheck %s --check-prefix=PTR
+// RUN: not clspv %target %s -cl-std=CL2.0 -inline-entry-points -o %t.spv -vulkan-memory-model --spv-version=1.6 -DCONSTANT_LOAD 2>&1 | FileCheck %s --check-prefix=PTR
+// RUN: not clspv %target %s -cl-std=CL2.0 -inline-entry-points -o %t.spv -vulkan-memory-model --spv-version=1.6 -DCONSTANT_STORE 2>&1 | FileCheck %s --check-prefix=PTR
+// RUN: not clspv %s -cl-std=CL2.0 -inline-entry-points -o %t.spv -vulkan-memory-model --spv-version=1.6 -arch=spirv64 -physical-storage-buffers -DCONSTANT_LOAD 2>&1 | FileCheck %s --check-prefix=PTR
+// RUN: not clspv %s -cl-std=CL2.0 -inline-entry-points -o %t.spv -vulkan-memory-model --spv-version=1.6 -arch=spirv64 -physical-storage-buffers -DCONSTANT_STORE 2>&1 | FileCheck %s --check-prefix=PTR
 // RUN: not clspv %target %s -cl-std=CL2.0 -inline-entry-points -o %t.spv -vulkan-memory-model --spv-version=1.6 -DINIT_MISMATCH 2>&1 | FileCheck %s --check-prefix=INIT
 // RUN: not clspv %target %s -cl-std=CL2.0 -inline-entry-points -o %t.spv -vulkan-memory-model --spv-version=1.6 -DINIT_MATRIX_MISMATCH 2>&1 | FileCheck %s --check-prefix=INIT
 // RUN: not clspv %target %s -cl-std=CL2.0 -inline-entry-points -o %t.spv -vulkan-memory-model --spv-version=1.6 -DMULADD_MASK 2>&1 | FileCheck %s --check-prefix=MASK
@@ -29,7 +33,8 @@ typedef int __attribute__((coop_mat(memory_scope_sub_group, 16, 16,
 typedef uchar __attribute__((coop_mat(memory_scope_sub_group, 16, 16,
                                       CLK_COOPERATIVE_MATRIX_ACCUMULATOR))) mat_u8_t;
 
-kernel void errors(global float *out_buf, global float *in_buf, int seed_val) {
+kernel void errors(global float *out_buf, global float *in_buf, int seed_val,
+                   constant float *const_buf) {
   mat_acc_t m;
   mat_acc_t res;
   mat_int_t other;
@@ -39,6 +44,10 @@ kernel void errors(global float *out_buf, global float *in_buf, int seed_val) {
 #if defined(PRIVATE_PTR)
   float buf[16];
   m = coop_mat_load(buf, m, CLK_COOPERATIVE_MATRIX_LAYOUT_ROW_MAJOR, 16);
+#elif defined(CONSTANT_LOAD)
+  res = coop_mat_load(const_buf, res, CLK_COOPERATIVE_MATRIX_LAYOUT_ROW_MAJOR, 16);
+#elif defined(CONSTANT_STORE)
+  coop_mat_store(const_buf, res, CLK_COOPERATIVE_MATRIX_LAYOUT_ROW_MAJOR, 16);
 #elif defined(INIT_MISMATCH)
   other = coop_mat_init(other, 2.5f);
 #elif defined(INIT_MATRIX_MISMATCH)
