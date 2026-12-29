@@ -19,6 +19,13 @@
 namespace clspv {
 
 void RegisterClspvPassBuilderCallback(llvm::PassBuilder *PB) {
+  PB->registerAnalysisRegistrationCallback(
+      [](llvm::FunctionAnalysisManager &FAM) {
+#define FUNCTION_ANALYSIS(NAME, CREATE_PASS)                                   \
+  FAM.registerPass([&] { return CREATE_PASS(); });
+#include "PassRegistry.def"
+      });
+
   PB->registerPipelineParsingCallback(
       [](llvm::StringRef Name, llvm::ModulePassManager &MPM,
          llvm::ArrayRef<llvm::PassBuilder::PipelineElement>) {
@@ -33,8 +40,18 @@ void RegisterClspvPassBuilderCallback(llvm::PassBuilder *PB) {
     return true;                                                               \
   }
 #include "PassRegistry.def"
-#undef FUNCTION_PASS
-#undef MODULE_PASS
+        return false;
+      });
+
+  PB->registerPipelineParsingCallback(
+      [](llvm::StringRef Name, llvm::FunctionPassManager &FPM,
+         llvm::ArrayRef<llvm::PassBuilder::PipelineElement>) {
+#define FUNCTION_PASS(NAME, CREATE_PASS)                                       \
+  if (NAME == Name) {                                                          \
+    FPM.addPass(CREATE_PASS());                                                \
+    return true;                                                               \
+  }
+#include "PassRegistry.def"
         return false;
       });
 }
@@ -44,9 +61,9 @@ void RegisterClspvPasses(llvm::PassInstrumentationCallbacks *PIC) {
   PIC->addClassToPassName(CREATE_PASS::name(), NAME);
 #define FUNCTION_PASS(NAME, CREATE_PASS)                                       \
   PIC->addClassToPassName(CREATE_PASS::name(), NAME);
+#define FUNCTION_ANALYSIS(NAME, CREATE_PASS)                                   \
+  PIC->addClassToPassName(CREATE_PASS::name(), NAME);
 #include "PassRegistry.def"
-#undef FUNCTION_PASS
-#undef MODULE_PASS
 }
 
 } // namespace clspv

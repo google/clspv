@@ -93,6 +93,11 @@ private:
   //  %2 = call i1 @llvm.vector.reduce.and.v2i1(<2 x i1> %a)
   bool UndoBoolVectorReduce(llvm::Instruction *inst);
 
+  // Expands SelectInst on cooperative matrix TargetExtType (and aggregate
+  // types when targeting SPIR-V < 1.4) back into a conditional branch and
+  // PHINode, because SPIR-V OpSelect does not accept those types.
+  bool UndoUnsupportedSelect(llvm::Function &F);
+
   llvm::UniqueVector<llvm::Value *> potentially_dead_;
   std::vector<llvm::Instruction *> dead_;
 };
