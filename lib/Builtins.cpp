@@ -45,6 +45,22 @@ Builtins::LookupBuiltinType(const std::string &builtin_name) {
   if (ii != s_func_map.end()) {
     return (*ii).second;
   }
+
+  // Cooperative matrix builtins carry a typed suffix appended by the Clang
+  // frontend, e.g.:__spirv_CooperativeMatrixLoadKHR_global_f16_sc3_16x16_u0
+  constexpr const char kSpirvPrefix[] = "__spirv_";
+  constexpr size_t kPrefixLen = sizeof(kSpirvPrefix) - 1;
+
+  if (name.rfind(kSpirvPrefix, 0) == 0) {
+    size_t endPos = name.find('_', kPrefixLen);
+    if (endPos != std::string::npos) {
+      std::string base = name.substr(0, endPos);
+      if (auto it = s_func_map.find(base.c_str()); it != s_func_map.end()) {
+        return it->second;
+      }
+    }
+  }
+
   return Builtins::kBuiltinNone;
 }
 

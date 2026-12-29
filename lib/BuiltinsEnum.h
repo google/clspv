@@ -393,6 +393,28 @@ enum BuiltinType : unsigned int {
   kIDotPackedSUS,
   kArmDotAcc,
   kType_Dot_End,
+
+  // Cooperative Matrix builtins correspond to the __spirv_* intrinsic
+  // calls emitted by the Clang frontend for cl_khr_cooperative_matrix.
+  kType_CooperativeMatrix_Start,
+  kCoopMatLoad,       // __spirv_CooperativeMatrixLoadKHR
+  kCoopMatStore,      // __spirv_CooperativeMatrixStoreKHR
+  kCoopMatMulAdd,     // __spirv_CooperativeMatrixMulAddKHR
+  kCoopMatBinaryAdd,  // __spirv_FAdd
+  kCoopMatBinarySub,  // __spirv_FSub
+  kCoopMatBinaryMul,  // __spirv_FMul
+  kCoopMatBinaryDiv,  // __spirv_FDiv
+  kCoopMatBinaryIAdd, // __spirv_IAdd
+  kCoopMatBinaryISub, // __spirv_ISub
+  kCoopMatBinaryIMul, // __spirv_IMul
+  kCoopMatBinarySDiv, // __spirv_SDiv
+  kCoopMatBinaryUDiv, // __spirv_UDiv
+  kCoopMatScalarMul,  // __spirv_CooperativeMatrixScalarMulKHR
+  kCoopMatUnaryFNeg,  // __spirv_FNegate
+  kCoopMatUnarySNeg,  // __spirv_SNegate
+  kCoopMatInit,       // __spirv_CompositeConstruct
+  kCoopMatLength,     // __spirv_CooperativeMatrixLengthKHR
+  kType_CooperativeMatrix_End,
 }; // enum BuiltinType
 
 } // namespace Builtins

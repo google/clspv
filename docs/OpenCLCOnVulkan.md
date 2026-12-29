@@ -52,6 +52,8 @@ additional extensions:
   `-subgroup-uniform-control-flow` is used.
 - _SPV\_KHR\_vulkan\_memory\_model_ - to enable the Vulkan memory model prior to
   SPIR-V 1.5 when `-vulkan-memory-model` is used.
+- _SPV\_KHR\_cooperative\_matrix_ - to emit the cooperative matrix type and
+  operations when the _cl\_khr\_cooperative\_matrix_ extension is used.
 
 The SPIR-V as produced from the OpenCL C language can make use of the following
 capabilities:
@@ -76,6 +78,7 @@ capabilities:
 - `Image1D` if a _write\_only_ image is used.
 - `Sampled1D` if a _read\_only_ image is used.
 - `GroupNonUniform` (see cl_khr_subgroups below)
+- `CooperativeMatrixKHR` (see cl_khr_cooperative_matrix below)
 
 The command-line switch '-spv-version' can be used to specify the SPIR-V output version.
 Only '1.0' and '1.3' are currently supported, corresponding with vk versions '1.0' and '1.1'
@@ -924,6 +927,37 @@ These extension built-in functions are not supported:
 - `sub_group_commit_write_pipe()`
 - `get_kernel_sub_group_count_for_ndrange()`
 - `get_kernel_max_sub_group_size_for_ndrange()`
+
+#### cl_khr_cooperative_matrix extension
+
+The OpenCL extension `cl_khr_cooperative_matrix` requires the
+`SPV_KHR_cooperative_matrix` extension and the `CooperativeMatrixKHR`
+capability. Because that capability depends on the Vulkan memory model,
+`-vulkan-memory-model` is required.
+
+The built-in functions translate as follows:
+
+- `coop_mat_load()` is mapped to `OpCooperativeMatrixLoadKHR`.
+- `coop_mat_store()` is mapped to `OpCooperativeMatrixStoreKHR`.
+- `coop_mat_mulAdd()` is mapped to `OpCooperativeMatrixMulAddKHR`. The
+  signed components of the matrices are declared with the
+  `Matrix{A,B,C,Result}SignedComponents` operands.
+- `coop_mat_length()` is mapped to `OpCooperativeMatrixLengthKHR`.
+- `coop_mat_binary_add()`, `coop_mat_binary_sub()`, `coop_mat_binary_mul()`
+  and `coop_mat_binary_div()` are mapped to the matching arithmetic
+  operation, e.g. `OpFAdd` for float matrices and `OpIAdd` for integer
+  matrices.
+- `coop_mat_scalar_mul()` is emulated with a splat of the scalar into a
+  matrix followed by `OpFMul` or `OpIMul`.
+- `coop_mat_scalar_neg()` is mapped to `OpFNegate` for float matrices and
+  `OpSNegate` for integer matrices.
+- `coop_mat_init()` is mapped to `OpCompositeConstruct`, or
+  `OpConstantNull` for a zero scalar.
+
+`coop_mat_init()` only accepts a scalar matching the destination matrix
+component type, or a matrix of the same type; cross-type initialization
+(e.g. a float scalar into an integer matrix) is not supported. Cooperative
+matrices of 8-bit integer components require the `-int8` option.
 
 ### Numerical Compliance
 
