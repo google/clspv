@@ -71,6 +71,24 @@ bool MatchGVByteArrayGEP(const DataLayout &DL, GetElementPtrInst *GEP,
          DL.getTypeAllocSize(ArrTy->getElementType()) ==
              DL.getTypeAllocSize(SrcTy);
 }
+
+// Returns true if runOnImplicitGEP rewrites 'GEP' with the type of the object
+// it points to. Rewriting it to another type would cause an infinite loop.
+bool IsCanonicalObjectGEP(const DataLayout &DL, GetElementPtrInst *GEP) {
+  Value *Ptr = GEP->getPointerOperand();
+  if (IsClspvResourceOrLocal(Ptr)) {
+    return true;
+  }
+  auto *GV = dyn_cast<GlobalVariable>(Ptr);
+  if (!GV) {
+    return false;
+  }
+  Type *BaseTy = GV->getValueType();
+  if (GEP->hasAllConstantIndices()) {
+    return !IsOffsetInsideScalar(DL, GEP, BaseTy);
+  }
+  return MatchGVByteArrayGEP(DL, GEP, BaseTy);
+}
 } // namespace
 
 PreservedAnalyses
@@ -1053,16 +1071,8 @@ bool clspv::SimplifyPointerBitcastPass::runOnUpgradeableConstantCasts(
     }
     if ((SizeInBits(DL, source_ty) >= SizeInBits(DL, dest_ty) &&
          (!IsByteArrayTy(source_ty) || dest_ty->isStructTy())) ||
-        IsClspvResourceOrLocal(gep->getPointerOperand())) {
+        IsCanonicalObjectGEP(DL, gep)) {
       return;
-    }
-    if (auto *gv = dyn_cast<GlobalVariable>(gep->getPointerOperand())) {
-      Type *base_ty = gv->getValueType();
-      if ((gep->hasAllConstantIndices() &&
-           !IsOffsetInsideScalar(DL, gep, base_ty)) ||
-          MatchGVByteArrayGEP(DL, gep, base_ty)) {
-        return;
-      }
     }
 
     int64_t cstVal;
@@ -1152,8 +1162,9 @@ bool clspv::SimplifyPointerBitcastPass::runOnUpgradeableConstantCasts(
           tryUpgradeGEP(&I, UINT_MAX, gep, source_ty, dest_ty);
         } else if (auto *phi = dyn_cast<PHINode>(source)) {
           auto &context = M.getContext();
-          auto get_geps_defining_phis_type = [phi, source_ty, dest_ty, &context,
-                                              &type_cache, &GEPsDefiningPHISeen,
+          auto get_geps_defining_phis_type = [&DL, phi, source_ty, dest_ty,
+                                              &context, &type_cache,
+                                              &GEPsDefiningPHISeen,
                                               gepIndicesCanBeUpgradedTo]() {
             SmallVector<UpgradeInfo> geps;
             SmallVector<Value *> values;
@@ -1196,7 +1207,7 @@ bool clspv::SimplifyPointerBitcastPass::runOnUpgradeableConstantCasts(
               Value *dynVal;
               size_t smallerBitWidths;
               bool knownMultiple;
-              if (gep == nullptr ||
+              if (gep == nullptr || IsCanonicalObjectGEP(DL, gep) ||
                   !gepIndicesCanBeUpgradedTo(dest_ty, gep, cstVal, dynVal,
                                              smallerBitWidths, knownMultiple)) {
                 geps.clear();
@@ -1448,7 +1459,8 @@ bool clspv::SimplifyPointerBitcastPass::runOnPHIFromGEP(Module &M) const {
                                                   PerfectMatch, DL)) {
               Type *reworked_src = reworkUnsizedType(DL, source_ty);
               Type *reworked_dst = reworkUnsizedType(DL, dest_ty);
-              if (reworked_src != reworked_dst) {
+              if (reworked_src != reworked_dst &&
+                  !IsCanonicalObjectGEP(DL, gep)) {
                 Worklist.emplace_back(std::make_pair(gep, reworked_dst));
               }
             }
