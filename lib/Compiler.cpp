@@ -825,6 +825,10 @@ int RunPassPipeline(llvm::Module &M, llvm::raw_svector_ostream *binaryStream,
     pm.addPass(clspv::UnhideConstantLoadsPass());
 
     pm.addPass(clspv::UndoInstCombinePass());
+    // Lower constant pointer selects/phis when constant pointers cannot share
+    // a SPIR-V storage class (or VariablePointers is unavailable for UBOs),
+    // before dead-callee cleanup, intrinsic lowering, and CFG structurization.
+    pm.addPass(clspv::LowerConstantPointerSelectsPass());
     pm.addPass(clspv::FunctionInternalizerPass());
 
     // Run SimplifyPointerBitcastPass before ReplaceLLVMInstrinsicsPass to help

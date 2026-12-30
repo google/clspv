@@ -39,6 +39,7 @@
 #include "LogicalPointerToIntPass.h"
 #include "LongVectorLoweringPass.h"
 #include "LowerAddrSpaceCastPass.h"
+#include "LowerConstantPointerSelectsPass.h"
 #include "LowerPrivatePointerPHIPass.h"
 #include "MultiVersionUBOFunctionsPass.h"
 #include "NativeMathPass.h"

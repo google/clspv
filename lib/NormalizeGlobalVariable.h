@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/IR/GlobalVariable.h"
+#include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/PassManager.h"
 
@@ -32,8 +34,15 @@ inline bool IsCompilerGeneratedConstVar(const llvm::GlobalVariable &GV) {
 
 // Returns true if |Ptr| may point to a global variable that SPIRVProducerPass
 // will rehome to AddressSpace::ModuleScopePrivate (StorageClassPrivate),
-// tracing through non-kernel function arguments to their call sites.
-bool IsRehomedPrivatePointer(const llvm::Value *Ptr);
+// tracing through pointer-returning calls and non-kernel function arguments.
+// When |CallContext| is non-null, formal arguments of its callee are bound to
+// |CallContext|'s actual operands instead of tracing across all call sites.
+// When |Cache| is non-null, context-insensitive results are reused for both
+// top-level queries (with null |CallContext|, which also updates |Cache|) and
+// context-free nodes reached during context-sensitive queries.
+bool IsRehomedPrivatePointer(
+    const llvm::Value *Ptr, const llvm::CallBase *CallContext = nullptr,
+    llvm::DenseMap<const llvm::Value *, bool> *Cache = nullptr);
 
 // Normalize global variables to remove constant expression bitcasts of the
 // entire variable. Only considers constant address space variables. Introduces
